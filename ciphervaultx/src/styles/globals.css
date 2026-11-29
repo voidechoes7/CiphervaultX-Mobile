@@ -332,3 +332,50 @@ body,
     scroll-behavior: auto !important;
   }
 }
+
+/* =====================================================================
+   INDEPENDENT STRUCTURAL UI LAYOUTS (Synced with CipherOne v1.6.0)
+   "classic" (Base Original) is intentionally untouched.
+   ===================================================================== */
+[data-vault-layout="vault-pro"] {
+  --radius: 0.75rem;
+}
+[data-vault-layout="vault-pro"] .hero-glow {
+  background: none !important;
+}
+[data-vault-layout="vault-pro"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+[data-vault-layout="vault-pro"] select {
+  min-height: 44px;
+  border-radius: 0.75rem;
+}
+[data-vault-layout="vault-pro"] main section button:not([role="switch"]) {
+  min-height: 42px;
+}
+
+[data-vault-layout="touch-bento"] {
+  --radius: 1.1rem;
+}
+[data-vault-layout="touch-bento"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+[data-vault-layout="touch-bento"] select {
+  min-height: 48px;
+  border-radius: 1rem;
+  font-size: 0.92rem;
+}
+[data-vault-layout="touch-bento"] main section button:not([role="switch"]):not([aria-label]) {
+  min-height: 48px;
+  border-radius: 1rem;
+  font-weight: 700;
+}
+
+[data-vault-layout="neo-studio"] {
+  --radius: 1rem;
+}
+[data-vault-layout="neo-studio"] .bg-card {
+  border-radius: 1.35rem;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+[data-vault-layout="neo-studio"] main section button:not([role="switch"]):not([aria-label]) {
+  min-height: 44px;
+  border-radius: 9999px;
+}
+

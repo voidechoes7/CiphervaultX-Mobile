@@ -27,7 +27,9 @@ import {
   type ThemeId,
   type UiStyleId,
 } from "@/lib/themes";
+import { applyUiLayout, type UiLayoutId } from "@/lib/uiLayout";
 import { cn } from "@/lib/utils";
+import { UiLayoutPicker } from "./UiLayoutPicker";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -46,12 +48,14 @@ import { Switch } from "./ui/switch";
 interface SettingsViewProps {
   theme: ThemeId;
   uiStyle: UiStyleId;
+  uiLayout: UiLayoutId;
   settings: AppSettings;
   isMobile: boolean;
   vaults: VaultInfo[];
   gateStatus: AppGateStatus;
   onThemeChange: (theme: ThemeId) => void;
   onUiStyleChange: (style: UiStyleId) => void;
+  onUiLayoutChange: (layout: UiLayoutId) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onClearRecentVaults: () => Promise<number>;
   onLockAppGate: () => void;
@@ -60,12 +64,14 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   uiStyle,
+  uiLayout,
   settings,
   isMobile,
   vaults,
   gateStatus,
   onThemeChange,
   onUiStyleChange,
+  onUiLayoutChange,
   onUpdateSettings,
   onClearRecentVaults,
   onLockAppGate,
@@ -239,13 +245,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="mx-auto max-w-3xl space-y-8 overflow-x-hidden p-4 md:p-8">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Settings, Stealth OPSEC &amp; KDF</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Stealth Mode, secure wipe defaults, clipboard auto-clear, custom Argon2id KDF, appearance,
-          and authenticated vault integrity checks.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Settings, Multi-UI, OPSEC &amp; KDF</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Independent UI layouts, Stealth Mode, secure wipe defaults, clipboard auto-clear, custom
+            Argon2id KDF, themes, and authenticated vault integrity checks.
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-3 py-1 font-mono text-[11px] font-semibold text-primary">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          v0.5.0 · Synced with CipherOne v1.6.0
+        </span>
       </div>
+
+      {/* Multi-UI Structural Layout Picker */}
+      <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+        <UiLayoutPicker
+          value={uiLayout}
+          onChange={(next) => {
+            applyUiLayout(next);
+            onUiLayoutChange(next);
+          }}
+        />
+      </section>
+
+      <Separator />
 
       {/* Stealth Mode & OPSEC Controls */}
       <section className="space-y-4">
