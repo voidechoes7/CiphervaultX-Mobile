@@ -333,7 +333,7 @@ export const App: React.FC = () => {
             <div className="truncate text-sm font-semibold leading-tight tracking-tight">
               CipherVaultX
             </div>
-            <div className="text-[10px] text-muted-foreground">Fortress · v0.4.1</div>
+            <div className="text-[10px] text-muted-foreground">Fortress · v0.4.2</div>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
