@@ -7,8 +7,10 @@ import {
   ExternalLink,
   Eye,
   FileArchive,
+  FileInput,
   FileText,
   Folder,
+  FolderInput,
   FolderPlus,
   FolderUp,
   HardDrive,
@@ -40,6 +42,7 @@ import {
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Progress } from "./ui/progress";
+import { Switch } from "./ui/switch";
 
 type FilterKind = "all" | "images" | "documents";
 
@@ -52,6 +55,8 @@ interface TransferState {
 interface FileExplorerProps {
   vault: VaultInfo;
   transfer: TransferState | null;
+  secureWipeOriginals?: boolean;
+  confirmBeforeMove?: boolean;
   onLock: (vaultId: string) => void;
 }
 
@@ -68,6 +73,8 @@ function matchesFilter(entry: VaultEntry, filter: FilterKind): boolean {
 export const FileExplorer: React.FC<FileExplorerProps> = ({
   vault,
   transfer,
+  secureWipeOriginals = true,
+  confirmBeforeMove = true,
   onLock,
 }) => {
   const [cwd, setCwd] = React.useState("/");
@@ -91,6 +98,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [renameTarget, setRenameTarget] = React.useState<VaultEntry | null>(null);
   const [renameValue, setRenameValue] = React.useState("");
   const [deleteTarget, setDeleteTarget] = React.useState<VaultEntry | null>(null);
+  const [moveConfirm, setMoveConfirm] = React.useState<{
+    kind: "files" | "folder";
+    paths: string[];
+  } | null>(null);
+  const [moveSecureWipe, setMoveSecureWipe] = React.useState<boolean>(secureWipeOriginals);
   const [modalBusy, setModalBusy] = React.useState(false);
 
   const loadDirectory = React.useCallback(
@@ -250,6 +262,55 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     }
   };
 
+  const executeMove = async (paths: string[], secureWipe: boolean) => {
+    setModalBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await backend.movePathsIntoVault(vault.id, paths, cwd, secureWipe);
+      setMoveConfirm(null);
+      const summary = `Moved & verified ${res.files_moved} file(s) (${formatBytes(res.bytes_moved)}) into vault (${res.wiped_count} ${
+        secureWipe ? "zero-wiped (0x00) & deleted" : "deleted"
+      }).`;
+      const stagedNote =
+        res.staged_only_count > 0
+          ? ` ${res.staged_only_count} file(s) were provided as read-only temporary copies (e.g. iOS Files / iCloud) — remove originals in Files app if desired.`
+          : "";
+      setNotice(`${summary}${stagedNote}`);
+      await loadDirectory(cwd);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleMoveFiles = async () => {
+    setError(null);
+    setNotice(null);
+    const paths = await backend.pickFilesToImport();
+    if (paths.length === 0) return;
+    if (confirmBeforeMove) {
+      setMoveSecureWipe(secureWipeOriginals);
+      setMoveConfirm({ kind: "files", paths });
+    } else {
+      await executeMove(paths, secureWipeOriginals);
+    }
+  };
+
+  const handleMoveFolder = async () => {
+    setError(null);
+    setNotice(null);
+    const folder = await backend.pickFolder("Select folder to move & wipe into vault");
+    if (!folder) return;
+    if (confirmBeforeMove) {
+      setMoveSecureWipe(secureWipeOriginals);
+      setMoveConfirm({ kind: "folder", paths: [folder] });
+    } else {
+      await executeMove([folder], secureWipeOriginals);
+    }
+  };
+
   const handleExport = async (entry: VaultEntry) => {
     setError(null);
     setNotice(null);
@@ -352,7 +413,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       : 0;
 
   return (
-    <div className="relative flex h-full flex-col">
+    <div className="relative flex h-full flex-col overflow-x-hidden">
       {dragActive && (
         <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/85 backdrop-blur-sm">
           <div className="rounded-xl border-2 border-dashed border-primary bg-card px-10 py-8 text-center shadow-lg">
@@ -431,9 +492,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             <FolderUp className="h-4 w-4" />
             Import Folder
           </Button>
-          <Button size="sm" onClick={() => void handleImportFiles()}>
+          <Button variant="outline" size="sm" onClick={() => void handleImportFiles()}>
             <Upload className="h-4 w-4" />
             Import Files
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void handleMoveFolder()}>
+            <FolderInput className="h-4 w-4 text-primary" />
+            Move Folder
+          </Button>
+          <Button size="sm" onClick={() => void handleMoveFiles()}>
+            <FileInput className="h-4 w-4" />
+            Move Files
           </Button>
           <Button variant="secondary" size="sm" onClick={() => onLock(vault.id)}>
             <Lock className="h-4 w-4" />
@@ -740,6 +809,63 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Native React Modal: Move to Vault (Secure Erase Confirmation) */}
+      <Dialog open={Boolean(moveConfirm)} onOpenChange={(o) => !o && !modalBusy && setMoveConfirm(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Move {moveConfirm?.kind === "folder" ? "Folder" : "Files"} into Vault?
+            </DialogTitle>
+            <DialogDescription>
+              {moveConfirm?.paths.length ?? 0}{" "}
+              {moveConfirm?.kind === "folder" ? "folder" : "item(s)"} will be encrypted into{" "}
+              <code className="font-mono text-xs">{cwd}</code>, verified via{" "}
+              <code className="font-mono text-xs">stat_entry</code>, and then removed from disk.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="max-h-28 overflow-y-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-[11px] text-muted-foreground">
+              {moveConfirm?.paths.map((p) => (
+                <div key={p} className="truncate">
+                  {p.split(/[\\/]/).pop() || p}
+                </div>
+              ))}
+            </div>
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 text-xs">
+              <div>
+                <div className="font-medium text-foreground">Secure Zero-Wipe (0x00)</div>
+                <div className="text-muted-foreground">
+                  Overwrite originals with zero bytes + fsync before deleting after verification.
+                </div>
+              </div>
+              <Switch
+                checked={moveSecureWipe}
+                onCheckedChange={setMoveSecureWipe}
+                disabled={modalBusy}
+              />
+            </label>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setMoveConfirm(null)}
+              disabled={modalBusy}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => moveConfirm && void executeMove(moveConfirm.paths, moveSecureWipe)}
+              disabled={modalBusy}
+            >
+              {modalBusy ? "Encrypting & Wiping…" : "Move & Erase Originals"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

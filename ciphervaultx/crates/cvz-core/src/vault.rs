@@ -486,6 +486,40 @@ impl Vault {
         })
     }
 
+    /// Encrypt and import a regular file into the vault, verify its stored
+    /// encrypted size and entry integrity via `stat_entry`, and ONLY after
+    /// confirmation either zero-wipe (`0x00` + fsync + unlink) or remove the
+    /// original file from disk. Refuses symlinks.
+    pub fn move_file_into_vault(
+        &self,
+        src_path: &Path,
+        dst_vault_path: &str,
+        secure_wipe: bool,
+        progress: Option<ProgressCallback<'_>>,
+    ) -> Result<u64> {
+        let meta = fs::symlink_metadata(src_path)?;
+        if meta.file_type().is_symlink() {
+            return Err(VaultError::InvalidName);
+        }
+        if !meta.is_file() {
+            return Err(VaultError::EntryNotFound);
+        }
+        let expected_size = meta.len();
+
+        let written = self.import_file(src_path, dst_vault_path, progress)?;
+        let stat = self.stat_entry(dst_vault_path)?;
+        if stat.kind != EntryKind::File || stat.size != expected_size || written != expected_size {
+            return Err(VaultError::Integrity);
+        }
+
+        if secure_wipe {
+            crate::fsio::secure_wipe_file(src_path)?;
+        } else {
+            fs::remove_file(src_path)?;
+        }
+        Ok(written)
+    }
+
     pub fn export_file(
         &self,
         src_vault_path: &str,
@@ -1187,4 +1221,62 @@ fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
         base.push(part);
     }
     Ok(base)
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    use crate::config::CipherSuite;
+    use crate::kdf::Argon2Params;
+    use tempfile::TempDir;
+
+    #[test]
+    fn move_file_into_vault_verifies_stat_and_zero_wipes_original() {
+        let tmp = TempDir::new().unwrap();
+        let vault_root = tmp.path().join("vault");
+        let (vault, _) = Vault::create(
+            &vault_root,
+            "synthetic-move-pass-2026!",
+            CipherSuite::XChaCha20Poly1305,
+            Argon2Params::mobile(),
+        )
+        .unwrap();
+
+        let src = tmp.path().join("sensitive-synthetic.bin");
+        let payload = vec![0xDEu8; 131_072 + 17];
+        fs::write(&src, &payload).unwrap();
+
+        vault.create_dir("/Moved").unwrap();
+        let moved_bytes = vault
+            .move_file_into_vault(&src, "/Moved/sensitive-synthetic.bin", true, None)
+            .unwrap();
+        assert_eq!(moved_bytes, payload.len() as u64);
+
+        // Original file must be wiped and removed from disk.
+        assert!(!src.exists());
+
+        // Vault entry must pass stat_entry and decrypt bit-for-bit identically.
+        let stat = vault.stat_entry("/Moved/sensitive-synthetic.bin").unwrap();
+        assert_eq!(stat.kind, EntryKind::File);
+        assert_eq!(stat.size, payload.len() as u64);
+        assert_eq!(
+            vault
+                .read_file_bytes("/Moved/sensitive-synthetic.bin", 1024 * 1024)
+                .unwrap(),
+            payload
+        );
+
+        // Symlinks must be refused without touching the target file.
+        #[cfg(unix)]
+        {
+            let target = tmp.path().join("untouched.txt");
+            fs::write(&target, b"keep-me-safe").unwrap();
+            let link = tmp.path().join("link.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(vault
+                .move_file_into_vault(&link, "/Moved/link.txt", true, None)
+                .is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"keep-me-safe");
+        }
+    }
 }

@@ -549,6 +549,13 @@ pub fn remove_vault_entry(state: State<'_, AppState>, vault_id: String) -> Resul
 }
 
 #[tauri::command]
+pub fn clear_recent_vaults(state: State<'_, AppState>) -> Result<usize, String> {
+    require_gate(&state)?;
+    let _ = state.lock_all();
+    registry::clear()
+}
+
+#[tauri::command]
 pub async fn unlock_vault(
     state: State<'_, AppState>,
     vault_id: String,
@@ -886,6 +893,209 @@ pub async fn import_paths(
     .map_err(|_| "background task failed".to_string())?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveIntoVaultResult {
+    pub bytes_moved: u64,
+    pub files_moved: u64,
+    pub wiped_count: u64,
+    pub staged_only_count: u64,
+}
+
+fn is_ios_ephemeral_copy(path: &Path) -> bool {
+    if !cfg!(target_os = "ios") {
+        return false;
+    }
+    let s = path.to_string_lossy();
+    s.contains("/tmp/") || s.contains("-Inbox/") || s.contains("/Inbox/")
+}
+
+fn wipe_or_remove_original(path: &Path, secure_wipe: bool) -> bool {
+    if secure_wipe {
+        cvz_core::fsio::secure_wipe_file(path).is_ok()
+    } else {
+        std::fs::remove_file(path).is_ok()
+    }
+}
+
+/// Import and encrypt files or entire folders into an unlocked vault, verify
+/// every encrypted entry's size and integrity via `Vault::stat_entry`, and
+/// ONLY after confirmation securely overwrite (`0x00`) and delete the originals.
+/// Reports `staged_only_count` whenever iOS / File Provider supplied a temporary
+/// read-only copy instead of a directly removable original.
+#[tauri::command]
+pub async fn move_paths_into_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    vault_id: String,
+    paths: Vec<String>,
+    dest_dir: String,
+    secure_wipe: bool,
+) -> Result<MoveIntoVaultResult, String> {
+    let session = state.get_session(&vault_id)?;
+    let vid = vault_id.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault = session
+            .read()
+            .map_err(|_| "vault lock poisoned".to_string())?;
+        let base_dir = dest_dir.trim_end_matches('/');
+        let mut result = MoveIntoVaultResult {
+            bytes_moved: 0,
+            files_moved: 0,
+            wiped_count: 0,
+            staged_only_count: 0,
+        };
+
+        fn move_dir_recursive(
+            vault: &Vault,
+            app: &AppHandle,
+            vid: &str,
+            disk_path: &Path,
+            vault_parent: &str,
+            secure_wipe: bool,
+            res: &mut MoveIntoVaultResult,
+        ) -> Result<(), String> {
+            let meta = std::fs::symlink_metadata(disk_path).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                return Ok(());
+            }
+            let name = disk_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("invalid path: {}", disk_path.display()))?;
+            let target_vpath = if vault_parent.is_empty() || vault_parent == "/" {
+                format!("/{name}")
+            } else {
+                format!("{vault_parent}/{name}")
+            };
+
+            if meta.is_dir() {
+                match vault.create_dir(&target_vpath) {
+                    Ok(()) | Err(cvz_core::VaultError::AlreadyExists) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+                let mut entries: Vec<PathBuf> = std::fs::read_dir(disk_path)
+                    .map_err(|e| e.to_string())?
+                    .filter_map(|e| e.ok().map(|entry| entry.path()))
+                    .collect();
+                entries.sort();
+                for child in entries {
+                    move_dir_recursive(vault, app, vid, &child, &target_vpath, secure_wipe, res)?;
+                }
+                // Remove emptied source directory after children have been moved & verified.
+                let _ = std::fs::remove_dir(disk_path);
+            } else if meta.is_file() {
+                let expected_size = meta.len();
+                let mut cb = |done: u64, total: u64| {
+                    let _ = app.emit(
+                        "transfer-progress",
+                        TransferProgress {
+                            vault_id: vid.to_string(),
+                            operation: "move".to_string(),
+                            done,
+                            total,
+                        },
+                    );
+                };
+                let bytes = vault
+                    .import_file(disk_path, &target_vpath, Some(&mut cb))
+                    .map_err(|e| e.to_string())?;
+                let stat = vault
+                    .stat_entry(&target_vpath)
+                    .map_err(|e| format!("post-import verification failed: {e}"))?;
+                if stat.kind != cvz_core::EntryKind::File
+                    || stat.size != expected_size
+                    || bytes != expected_size
+                {
+                    return Err(format!(
+                        "integrity size mismatch after encrypting '{}' — original kept untouched",
+                        name
+                    ));
+                }
+                res.bytes_moved = res.bytes_moved.saturating_add(bytes);
+                res.files_moved = res.files_moved.saturating_add(1);
+
+                if is_ios_ephemeral_copy(disk_path) {
+                    let _ = wipe_or_remove_original(disk_path, secure_wipe);
+                    res.staged_only_count = res.staged_only_count.saturating_add(1);
+                } else if wipe_or_remove_original(disk_path, secure_wipe) {
+                    res.wiped_count = res.wiped_count.saturating_add(1);
+                } else {
+                    res.staged_only_count = res.staged_only_count.saturating_add(1);
+                }
+            }
+            Ok(())
+        }
+
+        for p in paths {
+            let local = normalize_local_path_str(&p);
+            if local.is_dir() {
+                move_dir_recursive(
+                    &vault,
+                    &app,
+                    &vid,
+                    &local,
+                    base_dir,
+                    secure_wipe,
+                    &mut result,
+                )?;
+            } else {
+                let staged = StagedSource::resolve(&app, &p)?;
+                let expected_size = std::fs::metadata(staged.path())
+                    .map_err(|e| e.to_string())?
+                    .len();
+                let target_vpath = if base_dir.is_empty() || base_dir == "/" {
+                    format!("/{}", staged.display_name)
+                } else {
+                    format!("{base_dir}/{}", staged.display_name)
+                };
+                let mut cb = |done: u64, total: u64| {
+                    let _ = app.emit(
+                        "transfer-progress",
+                        TransferProgress {
+                            vault_id: vid.to_string(),
+                            operation: "move".to_string(),
+                            done,
+                            total,
+                        },
+                    );
+                };
+                let bytes = vault
+                    .import_file(staged.path(), &target_vpath, Some(&mut cb))
+                    .map_err(|e| e.to_string())?;
+                let stat = vault
+                    .stat_entry(&target_vpath)
+                    .map_err(|e| format!("post-import verification failed: {e}"))?;
+                if stat.kind != cvz_core::EntryKind::File
+                    || stat.size != expected_size
+                    || bytes != expected_size
+                {
+                    return Err(format!(
+                        "integrity size mismatch after encrypting '{}' — original kept untouched",
+                        staged.display_name
+                    ));
+                }
+                result.bytes_moved = result.bytes_moved.saturating_add(bytes);
+                result.files_moved = result.files_moved.saturating_add(1);
+
+                if staged.is_staged_temp() || is_ios_ephemeral_copy(staged.path()) {
+                    if !staged.is_staged_temp() {
+                        let _ = wipe_or_remove_original(staged.path(), secure_wipe);
+                    }
+                    result.staged_only_count = result.staged_only_count.saturating_add(1);
+                } else if wipe_or_remove_original(staged.path(), secure_wipe) {
+                    result.wiped_count = result.wiped_count.saturating_add(1);
+                } else {
+                    result.staged_only_count = result.staged_only_count.saturating_add(1);
+                }
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "background task failed".to_string())?
+}
+
 #[tauri::command]
 pub async fn export_file(
     app: AppHandle,
@@ -1156,6 +1366,13 @@ pub fn get_settings() -> AppSettings {
 #[tauri::command]
 pub fn update_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
     require_gate(&state)?;
+    Argon2Params::from_mib(
+        settings.default_kdf_memory_mib,
+        settings.default_kdf_iterations,
+        settings.default_kdf_parallelism,
+    )
+    .and_then(|p| p.validate())
+    .map_err(|e| e.to_string())?;
     registry::save_settings(&settings)
 }
 
@@ -1307,6 +1524,10 @@ impl StagedSource {
     fn path(&self) -> &Path {
         &self.path
     }
+
+    fn is_staged_temp(&self) -> bool {
+        self._temp.is_some()
+    }
 }
 
 #[tauri::command]
@@ -1391,38 +1612,48 @@ pub async fn decrypt_standalone_file(
     .map_err(|_| "background task failed".to_string())?
 }
 
+fn resolve_archive_sources(
+    app: &AppHandle,
+    src_paths: &[String],
+) -> Result<(Vec<PathBuf>, Vec<StagedSource>, String), String> {
+    let mut staged_files = Vec::new();
+    let mut resolved_paths = Vec::with_capacity(src_paths.len());
+    let mut first_label = "archive".to_string();
+
+    for (idx, raw) in src_paths.iter().enumerate() {
+        let local = normalize_local_path_str(raw);
+        if local.is_dir() {
+            if idx == 0 {
+                first_label = registry::safe_folder_name(&local.to_string_lossy());
+            }
+            resolved_paths.push(local);
+        } else {
+            let staged = StagedSource::resolve(app, raw)?;
+            if idx == 0 {
+                first_label = staged.display_name.clone();
+            }
+            resolved_paths.push(staged.path().to_path_buf());
+            staged_files.push(staged);
+        }
+    }
+    Ok((resolved_paths, staged_files, first_label))
+}
+
 #[tauri::command]
 pub async fn compress_to_zip(
     app: AppHandle,
     state: State<'_, AppState>,
     src_paths: Vec<String>,
     dst_zip_path: Option<String>,
+    password: Option<String>,
 ) -> Result<ArchiveOpResult, String> {
     require_gate(&state)?;
     if src_paths.is_empty() {
         return Err("Select at least one file or folder to compress.".to_string());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let mut staged_files = Vec::new();
-        let mut resolved_paths = Vec::with_capacity(src_paths.len());
-        let mut first_label = "archive".to_string();
-
-        for (idx, raw) in src_paths.iter().enumerate() {
-            let local = normalize_local_path_str(raw);
-            if local.is_dir() {
-                if idx == 0 {
-                    first_label = registry::safe_folder_name(&local.to_string_lossy());
-                }
-                resolved_paths.push(local);
-            } else {
-                let staged = StagedSource::resolve(&app, raw)?;
-                if idx == 0 {
-                    first_label = staged.display_name.clone();
-                }
-                resolved_paths.push(staged.path().to_path_buf());
-                staged_files.push(staged);
-            }
-        }
+        let (resolved_paths, staged_files, first_label) =
+            resolve_archive_sources(&app, &src_paths)?;
 
         let dst = match dst_zip_path
             .map(|s| s.trim().to_string())
@@ -1441,8 +1672,59 @@ pub async fn compress_to_zip(
             }
         };
 
-        let report = cvz_core::archive::compress_paths_to_zip(&resolved_paths, &dst)
-            .map_err(|e| e.to_string())?;
+        let report = cvz_core::archive::compress_paths_to_zip_with_password(
+            &resolved_paths,
+            &dst,
+            password.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        drop(staged_files);
+        Ok(ArchiveOpResult {
+            path: dst.to_string_lossy().to_string(),
+            bytes: report.bytes,
+            entries: report.entries,
+        })
+    })
+    .await
+    .map_err(|_| "background task failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn compress_to_7z(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    src_paths: Vec<String>,
+    dst_archive_path: Option<String>,
+    password: Option<String>,
+) -> Result<ArchiveOpResult, String> {
+    require_gate(&state)?;
+    if src_paths.is_empty() {
+        return Err("Select at least one file or folder to compress.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved_paths, staged_files, first_label) =
+            resolve_archive_sources(&app, &src_paths)?;
+
+        let dst = match dst_archive_path
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => {
+                let mut pb = normalize_local_path_str(&p);
+                if pb.is_dir() {
+                    pb = pb.join(format!("{first_label}.7z"));
+                }
+                pb
+            }
+            None => {
+                let exports = registry::default_exports_root()?;
+                exports.join(format!("{first_label}.7z"))
+            }
+        };
+
+        let report =
+            cvz_core::archive::compress_paths_to_7z(&resolved_paths, &dst, password.as_deref())
+                .map_err(|e| e.to_string())?;
         drop(staged_files);
         Ok(ArchiveOpResult {
             path: dst.to_string_lossy().to_string(),
@@ -1460,6 +1742,7 @@ pub async fn extract_archive(
     state: State<'_, AppState>,
     src_archive_path: String,
     dst_dir: Option<String>,
+    password: Option<String>,
 ) -> Result<ArchiveOpResult, String> {
     require_gate(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1478,8 +1761,12 @@ pub async fn extract_archive(
             None => registry::default_exports_root()?.join(format!("{stem}-extracted")),
         };
 
-        let report =
-            cvz_core::archive::extract_archive(staged.path(), &dst).map_err(|e| e.to_string())?;
+        let report = cvz_core::archive::extract_archive_with_password(
+            staged.path(),
+            &dst,
+            password.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(ArchiveOpResult {
             path: dst.to_string_lossy().to_string(),
             bytes: report.bytes,

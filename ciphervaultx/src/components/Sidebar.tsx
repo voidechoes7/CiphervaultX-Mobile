@@ -28,6 +28,8 @@ interface SidebarProps {
   vaults: VaultInfo[];
   view: ActiveView;
   theme: ThemeId;
+  hideRecentVaults?: boolean;
+  stealthRevealed?: boolean;
   onQuickToggleTheme: () => void;
   onSelectView: (view: ActiveView) => void;
   onCreateVault: () => void;
@@ -38,6 +40,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   vaults,
   view,
   theme,
+  hideRecentVaults = false,
+  stealthRevealed = false,
   onQuickToggleTheme,
   onSelectView,
   onCreateVault,
@@ -45,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const anyUnlocked = vaults.some((v) => v.unlocked);
   const isDark = resolveMode(theme) === "dark";
+  const stealthConcealed = hideRecentVaults && !stealthRevealed;
 
   return (
     <aside className="surface-glass flex h-full w-64 shrink-0 flex-col border-r border-border">
@@ -57,7 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
           <div>
             <div className="text-sm font-semibold tracking-tight">Fortress</div>
-            <div className="text-[11px] text-muted-foreground">CipherVaultX · v0.3.0</div>
+            <div className="text-[11px] text-muted-foreground">CipherVaultX · v0.4.0</div>
           </div>
         </div>
         <Button
@@ -102,36 +107,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           >
             <span>All Vaults</span>
-            <span className="text-xs opacity-70">{vaults.length}</span>
+            <span className="text-xs opacity-70">{stealthConcealed ? "••" : vaults.length}</span>
           </button>
 
-          {vaults.map((v) => {
-            const active = view.kind === "explorer" && view.vaultId === v.id;
-            return (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() =>
-                  v.unlocked
-                    ? onSelectView({ kind: "explorer", vaultId: v.id })
-                    : onSelectView({ kind: "dashboard" })
-                }
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors",
-                  active
-                    ? "bg-accent font-medium text-accent-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                )}
-              >
-                {v.unlocked ? (
-                  <Unlock className="h-3.5 w-3.5 shrink-0 text-primary" />
-                ) : (
-                  <Lock className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                )}
-                <span className="truncate">{v.name}</span>
-              </button>
-            );
-          })}
+          {!stealthConcealed &&
+            vaults.map((v) => {
+              const active = view.kind === "explorer" && view.vaultId === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() =>
+                    v.unlocked
+                      ? onSelectView({ kind: "explorer", vaultId: v.id })
+                      : onSelectView({ kind: "dashboard" })
+                  }
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors",
+                    active
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                  )}
+                >
+                  {v.unlocked ? (
+                    <Unlock className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                  )}
+                  <span className="truncate">{v.name}</span>
+                </button>
+              );
+            })}
         </nav>
       </div>
 

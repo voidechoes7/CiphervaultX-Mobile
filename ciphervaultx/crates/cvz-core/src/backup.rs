@@ -91,6 +91,8 @@ impl BackupJob {
 pub struct ManifestFingerprint {
     pub size: u64,
     pub modified_ms: u64,
+    #[serde(default)]
+    pub content_sha256: String,
 }
 
 /// Zero-Knowledge sync manifest: maps `hex(SHA-256(domain || rel_path))` -> file fingerprint.
@@ -210,6 +212,27 @@ fn ensure_vault_dir_chain(vault: &Vault, dir_path: &str) -> Result<()> {
     Ok(())
 }
 
+fn hash_file_sha256(path: &Path) -> Result<String> {
+    use std::io::Read as _;
+    let mut f = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
 fn collect_local_files(
     base: &Path,
     cur: &Path,
@@ -249,9 +272,11 @@ fn collect_local_files(
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
+            let content_sha256 = hash_file_sha256(&path)?;
             let fp = ManifestFingerprint {
                 size: meta.len(),
                 modified_ms,
+                content_sha256,
             };
             out.push((path, rel_posix, fp));
         }
@@ -260,7 +285,9 @@ fn collect_local_files(
 }
 
 /// Perform a 1-tap incremental `VaultMirror` backup from `source_dir` into an
-/// unlocked `Vault`, updating the Zero-Knowledge SHA-256 `manifest` in place.
+/// unlocked `Vault`, syncing only new/modified files (by SHA-256 content hash)
+/// without ever deleting files already stored inside the vault when removed from
+/// `source_dir`. Updates the Zero-Knowledge SHA-256 `manifest` in place.
 pub fn run_vault_mirror(
     job_id: &str,
     vault: &Vault,
@@ -289,7 +316,12 @@ pub fn run_vault_mirror(
         let path_hash = hash_rel_path(&rel_posix);
         seen_hashes.insert(path_hash.clone());
 
-        if manifest.entries.get(&path_hash) == Some(&fp) {
+        let unchanged = manifest.entries.get(&path_hash).is_some_and(|prev| {
+            !prev.content_sha256.is_empty()
+                && prev.content_sha256 == fp.content_sha256
+                && prev.size == fp.size
+        });
+        if unchanged {
             files_skipped = files_skipped.saturating_add(1);
             continue;
         }
@@ -312,7 +344,8 @@ pub fn run_vault_mirror(
         bytes_processed = bytes_processed.saturating_add(written);
     }
 
-    // Prune hashes of files that no longer exist in source_dir.
+    // Prune manifest hashes of files removed from source_dir while NEVER deleting
+    // the encrypted copies already preserved inside the vault.
     manifest.entries.retain(|k, _| seen_hashes.contains(k));
     manifest.version = MANIFEST_VERSION;
 
@@ -443,6 +476,30 @@ mod tests {
             .read_file_bytes("/Backups/Docs/notes.md", 1024 * 1024)
             .unwrap();
         assert_eq!(notes_bytes, b"# Synthetic Notes");
+
+        // Run 4: Same-size content modification must be detected by SHA-256 content hash.
+        fs::write(src.join("notes.md"), b"# SYNTHETIC NOTES").unwrap();
+        let r4 = run_vault_mirror("job-1", &vault, &src, "/Backups/Docs", &mut manifest).unwrap();
+        assert_eq!(r4.files_synced, 1);
+        assert_eq!(r4.files_skipped, 2);
+        assert_eq!(
+            vault
+                .read_file_bytes("/Backups/Docs/notes.md", 1024 * 1024)
+                .unwrap(),
+            b"# SYNTHETIC NOTES"
+        );
+
+        // Run 5: Deleting a file from source_dir must NEVER delete its backup inside the vault.
+        fs::remove_file(src.join("notes.md")).unwrap();
+        let r5 = run_vault_mirror("job-1", &vault, &src, "/Backups/Docs", &mut manifest).unwrap();
+        assert_eq!(r5.files_synced, 0);
+        assert_eq!(r5.files_skipped, 2);
+        assert_eq!(
+            vault
+                .read_file_bytes("/Backups/Docs/notes.md", 1024 * 1024)
+                .unwrap(),
+            b"# SYNTHETIC NOTES"
+        );
     }
 
     #[test]

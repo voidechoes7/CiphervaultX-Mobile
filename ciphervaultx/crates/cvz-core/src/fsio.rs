@@ -1,10 +1,10 @@
-use std::fs::File;
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 use tempfile::Builder;
 
-use crate::error::Result;
+use crate::error::{Result, VaultError};
 
 pub const TMP_PREFIX: &str = ".cvz-tmp-";
 
@@ -29,6 +29,39 @@ pub fn atomic_write_bytes(dest: &Path, data: &[u8]) -> Result<()> {
         f.write_all(data)?;
         Ok(())
     })
+}
+
+/// Overwrite a regular file in-place with `0x00` bytes, flush/fsync to disk,
+/// and remove it. Strictly refuses symlinks so symlink targets are never wiped.
+pub fn secure_wipe_file(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(VaultError::InvalidName);
+    }
+    if !meta.is_file() {
+        return Err(VaultError::EntryNotFound);
+    }
+
+    let len = meta.len();
+    if len > 0 {
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        file.seek(SeekFrom::Start(0))?;
+        let zeros = [0u8; 64 * 1024];
+        let mut remaining = len;
+        while remaining > 0 {
+            let chunk = (remaining as usize).min(zeros.len());
+            file.write_all(&zeros[..chunk])?;
+            remaining -= chunk as u64;
+        }
+        file.flush()?;
+        file.sync_all()?;
+    }
+
+    fs::remove_file(path)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = sync_dir(parent);
+    }
+    Ok(())
 }
 
 pub fn is_temp_file_name(name: &str) -> bool {

@@ -1,6 +1,24 @@
 import * as React from "react";
-import { Check, CheckCircle2, Copy, KeyRound, Lock, ShieldAlert, ShieldCheck } from "lucide-react";
-import { backend, type AppGateStatus, type IntegrityReport, type VaultInfo } from "@/lib/api";
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  EyeOff,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
+import {
+  backend,
+  type AppGateStatus,
+  type AppSettings,
+  type IntegrityReport,
+  type VaultInfo,
+} from "@/lib/api";
+import { copySensitiveText } from "@/lib/opsec";
 import {
   applyTheme,
   applyUiStyle,
@@ -11,32 +29,45 @@ import {
 } from "@/lib/themes";
 import { cn } from "@/lib/utils";
 import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Select } from "./ui/select";
 import { Separator } from "./ui/separator";
+import { Switch } from "./ui/switch";
 
 interface SettingsViewProps {
   theme: ThemeId;
   uiStyle: UiStyleId;
-  autoLockMinutes: number;
+  settings: AppSettings;
+  isMobile: boolean;
   vaults: VaultInfo[];
   gateStatus: AppGateStatus;
   onThemeChange: (theme: ThemeId) => void;
   onUiStyleChange: (style: UiStyleId) => void;
-  onAutoLockChange: (minutes: number) => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onClearRecentVaults: () => Promise<number>;
   onLockAppGate: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   uiStyle,
-  autoLockMinutes,
+  settings,
+  isMobile,
   vaults,
   gateStatus,
   onThemeChange,
   onUiStyleChange,
-  onAutoLockChange,
+  onUpdateSettings,
+  onClearRecentVaults,
   onLockAppGate,
 }) => {
   const unlockedVaults = vaults.filter((v) => v.unlocked);
@@ -53,6 +84,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [hashError, setHashError] = React.useState<string | null>(null);
   const [copiedHash, setCopiedHash] = React.useState(false);
 
+  // Clear Recent Vaults confirmation modal (no window.confirm)
+  const [clearModalOpen, setClearModalOpen] = React.useState(false);
+  const [clearingRecent, setClearingRecent] = React.useState(false);
+  const [opsecNotice, setOpsecNotice] = React.useState<string | null>(null);
+
+  // Custom Argon2id default KDF parameters
+  const [kdfMem, setKdfMem] = React.useState(settings.default_kdf_memory_mib);
+  const [kdfIter, setKdfIter] = React.useState(settings.default_kdf_iterations);
+  const [kdfPar, setKdfPar] = React.useState(settings.default_kdf_parallelism);
+  const [kdfSaving, setKdfSaving] = React.useState(false);
+  const [kdfError, setKdfError] = React.useState<string | null>(null);
+  const [kdfStatus, setKdfStatus] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setKdfMem(settings.default_kdf_memory_mib);
+    setKdfIter(settings.default_kdf_iterations);
+    setKdfPar(settings.default_kdf_parallelism);
+  }, [
+    settings.default_kdf_memory_mib,
+    settings.default_kdf_iterations,
+    settings.default_kdf_parallelism,
+  ]);
+
   React.useEffect(() => {
     if (!unlockedVaults.some((v) => v.id === selectedVaultId)) {
       setSelectedVaultId(unlockedVaults[0]?.id ?? "");
@@ -67,6 +121,78 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSelectUiStyle = (id: UiStyleId) => {
     applyUiStyle(id);
     onUiStyleChange(id);
+  };
+
+  const handleSaveKdfDefaults = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKdfError(null);
+    setKdfStatus(null);
+    const mem = Math.round(kdfMem);
+    const iter = Math.round(kdfIter);
+    const par = Math.round(kdfPar);
+    if (mem < 64 || mem > 2048) {
+      setKdfError("Memory must be between 64 MiB (anti-downgrade floor) and 2048 MiB (anti-DoS cap).");
+      return;
+    }
+    if (iter < 2 || iter > 500) {
+      setKdfError("Iterations (t) must be between 2 and 500.");
+      return;
+    }
+    if (par < 1 || par > 16) {
+      setKdfError("Parallelism (p) must be between 1 and 16.");
+      return;
+    }
+    setKdfSaving(true);
+    try {
+      await onUpdateSettings({
+        default_kdf_memory_mib: mem,
+        default_kdf_iterations: iter,
+        default_kdf_parallelism: par,
+      });
+      setKdfStatus(`Saved Argon2id defaults: ${mem} MiB, t=${iter}, p=${par}.`);
+    } catch (err) {
+      setKdfError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setKdfSaving(false);
+    }
+  };
+
+  const handleResetKdfDefaults = async () => {
+    const defMem = isMobile ? 64 : 256;
+    setKdfMem(defMem);
+    setKdfIter(3);
+    setKdfPar(1);
+    setKdfError(null);
+    setKdfStatus(null);
+    setKdfSaving(true);
+    try {
+      await onUpdateSettings({
+        default_kdf_memory_mib: defMem,
+        default_kdf_iterations: 3,
+        default_kdf_parallelism: 1,
+      });
+      setKdfStatus(`Restored recommended defaults (${defMem} MiB, t=3, p=1).`);
+    } catch (err) {
+      setKdfError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setKdfSaving(false);
+    }
+  };
+
+  const confirmClearRecentVaults = async () => {
+    setClearingRecent(true);
+    setOpsecNotice(null);
+    try {
+      const removed = await onClearRecentVaults();
+      setClearModalOpen(false);
+      setOpsecNotice(
+        `Cleared ${removed} recent vault entry(ies) from registry. Encrypted vault folders on disk were not modified.`
+      );
+    } catch (err) {
+      setOpsecNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setClearingRecent(false);
+    }
   };
 
   const handleVerify = async () => {
@@ -106,20 +232,240 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleCopyHash = async () => {
     if (!generatedHash) return;
-    await navigator.clipboard.writeText(generatedHash);
+    await copySensitiveText(generatedHash, settings.clipboard_clear_seconds);
     setCopiedHash(true);
     setTimeout(() => setCopiedHash(false), 2000);
   };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-8 p-4 md:p-8">
+    <div className="mx-auto max-w-3xl space-y-8 overflow-x-hidden p-4 md:p-8">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Settings &amp; Verification</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Settings, Stealth OPSEC &amp; KDF</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Appearance, session auto-lock, Private Access Gate, and authenticated vault integrity
-          checks.
+          Stealth Mode, secure wipe defaults, clipboard auto-clear, custom Argon2id KDF, appearance,
+          and authenticated vault integrity checks.
         </p>
       </div>
+
+      {/* Stealth Mode & OPSEC Controls */}
+      <section className="space-y-4">
+        <div className="flex items-center gap-2">
+          <EyeOff className="h-5 w-5 text-primary" />
+          <div>
+            <h2 className="text-base font-medium">Stealth Mode &amp; OPSEC</h2>
+            <p className="text-xs text-muted-foreground">
+              Minimize metadata exposure on screen, enforce zero-wipe defaults, and auto-clear
+              sensitive clipboard copies.
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-sm">
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-background/60 p-3 text-sm">
+            <div>
+              <div className="font-medium">Hide Recent Vaults (Stealth Mode)</div>
+              <div className="text-xs text-muted-foreground">
+                Conceal registered vaults on Dashboard &amp; Sidebar until you tap Reveal.
+              </div>
+            </div>
+            <Switch
+              checked={settings.hide_recent_vaults}
+              onCheckedChange={(v) => void onUpdateSettings({ hide_recent_vaults: v })}
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-background/60 p-3 text-sm">
+            <div>
+              <div className="font-medium">Mask Full Vault Paths</div>
+              <div className="text-xs text-muted-foreground">
+                Hide parent OS directories and usernames (shows <code>••••••/VaultName</code>).
+              </div>
+            </div>
+            <Switch
+              checked={settings.hide_vault_paths}
+              onCheckedChange={(v) => void onUpdateSettings({ hide_vault_paths: v })}
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-background/60 p-3 text-sm">
+            <div>
+              <div className="font-medium">Secure Zero-Wipe Originals (0x00)</div>
+              <div className="text-xs text-muted-foreground">
+                Default to overwriting source files with <code>0x00</code> + fsync before deleting
+                on Move to Vault.
+              </div>
+            </div>
+            <Switch
+              checked={settings.secure_wipe_originals}
+              onCheckedChange={(v) => void onUpdateSettings({ secure_wipe_originals: v })}
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-4 rounded-lg border border-border/70 bg-background/60 p-3 text-sm">
+            <div>
+              <div className="font-medium">Confirm Before Moving &amp; Erasing Originals</div>
+              <div className="text-xs text-muted-foreground">
+                Always display a confirmation dialog before deleting source files on Move to Vault.
+              </div>
+            </div>
+            <Switch
+              checked={settings.confirm_before_move}
+              onCheckedChange={(v) => void onUpdateSettings({ confirm_before_move: v })}
+            />
+          </label>
+
+          <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="clipboard-clear-select">Auto-Clear Sensitive Clipboard</Label>
+              <Select
+                id="clipboard-clear-select"
+                value={String(settings.clipboard_clear_seconds)}
+                onChange={(e) =>
+                  void onUpdateSettings({ clipboard_clear_seconds: Number(e.target.value) })
+                }
+              >
+                <option value="0">Disabled</option>
+                <option value="15">15 seconds</option>
+                <option value="30">30 seconds (Recommended)</option>
+                <option value="60">60 seconds</option>
+                <option value="120">2 minutes</option>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="autolock-select">Auto-Lock Inactivity Timeout</Label>
+              <Select
+                id="autolock-select"
+                value={String(settings.auto_lock_minutes)}
+                onChange={(e) =>
+                  void onUpdateSettings({ auto_lock_minutes: Number(e.target.value) })
+                }
+              >
+                <option value="0">Disabled</option>
+                <option value="5">5 minutes</option>
+                <option value="10">10 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">60 minutes</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
+            <div className="text-xs text-muted-foreground">
+              Remove all entries from the recent vaults list (locks open vaults; never deletes
+              encrypted folders on disk).
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              onClick={() => setClearModalOpen(true)}
+            >
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+              Clear Recent Vaults List
+            </Button>
+          </div>
+
+          {opsecNotice && (
+            <div className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-primary">
+              {opsecNotice}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <Separator />
+
+      {/* Custom Argon2id KDF Parameters */}
+      <section className="space-y-4">
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="h-5 w-5 text-primary" />
+          <div>
+            <h2 className="text-base font-medium">Custom Argon2id KDF Parameters</h2>
+            <p className="text-xs text-muted-foreground">
+              Default Argon2id cost parameters for new vaults and standalone <code>.cvxenc</code>{" "}
+              encryption. Enforced in Rust against anti-downgrade floors (≥ 64 MiB, t ≥ 2, p ≥ 1)
+              and anti-DoS ceilings (≤ 2048 MiB, t ≤ 500, p ≤ 16).
+            </p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => void handleSaveKdfDefaults(e)}
+          className="space-y-4 rounded-xl border border-border bg-card p-4 shadow-sm"
+          noValidate
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-1">
+              <Label htmlFor="set-kdf-mem">Memory (MiB, 64–2048)</Label>
+              <Input
+                id="set-kdf-mem"
+                type="number"
+                min={64}
+                max={2048}
+                step={64}
+                value={kdfMem}
+                onChange={(e) => setKdfMem(Number(e.target.value))}
+                disabled={kdfSaving}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="set-kdf-iter">Iterations (t, 2–500)</Label>
+              <Input
+                id="set-kdf-iter"
+                type="number"
+                min={2}
+                max={500}
+                value={kdfIter}
+                onChange={(e) => setKdfIter(Number(e.target.value))}
+                disabled={kdfSaving}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="set-kdf-par">Parallelism (p, 1–16)</Label>
+              <Input
+                id="set-kdf-par"
+                type="number"
+                min={1}
+                max={16}
+                value={kdfPar}
+                onChange={(e) => setKdfPar(Number(e.target.value))}
+                disabled={kdfSaving}
+              />
+            </div>
+          </div>
+
+          {kdfError && (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              {kdfError}
+            </div>
+          )}
+          {kdfStatus && (
+            <div className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-primary">
+              {kdfStatus}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" disabled={kdfSaving}>
+              {kdfSaving ? "Saving…" : "Save KDF Parameters"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={kdfSaving}
+              onClick={() => void handleResetKdfDefaults()}
+            >
+              Reset Recommended ({isMobile ? "64 MiB" : "256 MiB"})
+            </Button>
+          </div>
+        </form>
+      </section>
+
+      <Separator />
 
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -159,7 +505,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-sm">
+        <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-sm">
           <div className="text-xs font-medium text-foreground">
             Offline Argon2id Access Hash Generator
           </div>
@@ -192,7 +538,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="text-xs font-medium text-primary">
                   Ready for GitHub Secret (CVZ_PRIVATE_ACCESS_HASH)
                 </span>
-                <Button variant="outline" size="sm" onClick={handleCopyHash}>
+                <Button variant="outline" size="sm" onClick={() => void handleCopyHash()}>
                   {copiedHash ? (
                     <>
                       <Check className="mr-1.5 h-3.5 w-3.5" />
@@ -299,27 +645,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <Separator />
 
-      <section className="space-y-3">
-        <h2 className="text-base font-medium">Auto-Lock Inactivity Timeout</h2>
-        <div className="max-w-xs space-y-1.5">
-          <Label htmlFor="autolock-select">Lock all vaults after inactivity</Label>
-          <Select
-            id="autolock-select"
-            value={String(autoLockMinutes)}
-            onChange={(e) => onAutoLockChange(Number(e.target.value))}
-          >
-            <option value="0">Disabled</option>
-            <option value="5">5 minutes</option>
-            <option value="10">10 minutes</option>
-            <option value="15">15 minutes</option>
-            <option value="30">30 minutes</option>
-            <option value="60">60 minutes</option>
-          </Select>
-        </div>
-      </section>
-
-      <Separator />
-
       <section className="space-y-4">
         <div>
           <h2 className="text-base font-medium">Full Authenticated Integrity Verification</h2>
@@ -358,7 +683,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {verifyError && <p className="text-sm text-destructive">{verifyError}</p>}
 
         {report && (
-          <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+          <div className="space-y-3 rounded-lg border border-border bg-card p-4">
             <div className="flex items-center gap-2">
               {report.issues.length === 0 ? (
                 <CheckCircle2 className="h-5 w-5 text-primary" />
@@ -392,6 +717,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         treated as production-ready or claimed to be more secure than audited tools such as
         Cryptomator.
       </section>
+
+      {/* Native React Confirmation Modal: Clear Recent Vaults List */}
+      <Dialog
+        open={clearModalOpen}
+        onOpenChange={(o) => !o && !clearingRecent && setClearModalOpen(false)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Clear Recent Vaults List?</DialogTitle>
+            <DialogDescription>
+              This locks all open vaults and removes all {vaults.length} vault shortcut(s) from the
+              app registry. Your encrypted vault folders on disk are completely untouched and can be
+              re-added anytime via &ldquo;Add Existing&rdquo;.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setClearModalOpen(false)}
+              disabled={clearingRecent}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => void confirmClearRecentVaults()}
+              disabled={clearingRecent}
+            >
+              {clearingRecent ? "Clearing…" : "Clear List"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

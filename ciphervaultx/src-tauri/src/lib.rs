@@ -17,6 +17,9 @@ pub fn run() {
         .manage(AppState::new())
         .setup(|app| {
             let handle = app.handle().clone();
+            if let Ok(docs) = app.path().document_dir() {
+                registry::init_documents_dir(docs);
+            }
             #[cfg(mobile)]
             if let Ok(base) = app
                 .path()
@@ -47,6 +50,7 @@ pub fn run() {
             commands::create_vault,
             commands::register_existing_vault,
             commands::remove_vault_entry,
+            commands::clear_recent_vaults,
             commands::unlock_vault,
             commands::unlock_vault_with_recovery,
             commands::reset_password_with_recovery,
@@ -61,6 +65,7 @@ pub fn run() {
             commands::create_dir,
             commands::import_file,
             commands::import_paths,
+            commands::move_paths_into_vault,
             commands::export_file,
             commands::export_dir,
             commands::export_dir_as_zip,
@@ -76,6 +81,7 @@ pub fn run() {
             commands::encrypt_standalone_file,
             commands::decrypt_standalone_file,
             commands::compress_to_zip,
+            commands::compress_to_7z,
             commands::extract_archive,
             commands::list_backup_jobs,
             commands::save_backup_job,

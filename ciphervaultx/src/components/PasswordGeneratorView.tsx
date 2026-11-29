@@ -7,6 +7,7 @@ import {
   type PassphraseOptions,
   type RandomPasswordOptions,
 } from "@/lib/generator";
+import { copySensitiveText } from "@/lib/opsec";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -18,7 +19,13 @@ import { Switch } from "./ui/switch";
 
 type GeneratorMode = "password" | "passphrase";
 
-export const PasswordGeneratorView: React.FC = () => {
+interface PasswordGeneratorViewProps {
+  clipboardClearSeconds?: number;
+}
+
+export const PasswordGeneratorView: React.FC<PasswordGeneratorViewProps> = ({
+  clipboardClearSeconds = 30,
+}) => {
   const [mode, setMode] = React.useState<GeneratorMode>("password");
   const [pwOpts, setPwOpts] = React.useState<RandomPasswordOptions>({
     length: 24,
@@ -64,7 +71,7 @@ export const PasswordGeneratorView: React.FC = () => {
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(result.value);
+      await copySensitiveText(result.value, clipboardClearSeconds);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -75,7 +82,7 @@ export const PasswordGeneratorView: React.FC = () => {
   const progressPct = Math.min(100, Math.round((result.entropyBits / 160) * 100));
 
   return (
-    <div className="mx-auto max-w-3xl space-y-8 p-8">
+    <div className="mx-auto max-w-3xl space-y-6 overflow-x-hidden p-4 md:space-y-8 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">Password Generator</h1>
@@ -258,7 +265,7 @@ export const PasswordGeneratorView: React.FC = () => {
 
       <section className="space-y-3">
         <h2 className="text-base font-medium">Estimated Crack Times (Average 50% Keyspace)</h2>
-        <div className="overflow-hidden rounded-lg border border-border bg-card">
+        <div className="overflow-x-auto rounded-lg border border-border bg-card">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs uppercase tracking-wider text-muted-foreground">

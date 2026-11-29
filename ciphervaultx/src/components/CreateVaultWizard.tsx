@@ -7,6 +7,7 @@ import {
   type KdfProfile,
   type VaultInfo,
 } from "@/lib/api";
+import { copySensitiveText } from "@/lib/opsec";
 import { MIN_PASSWORD_CHARS, passwordStrength } from "@/lib/password";
 import { Button } from "./ui/button";
 import {
@@ -26,12 +27,20 @@ type KdfChoice = "desktop" | "mobile" | "high" | "custom";
 
 interface CreateVaultWizardProps {
   open: boolean;
+  clipboardClearSeconds?: number;
+  defaultKdf?: {
+    memoryMiB: number;
+    iterations: number;
+    parallelism: number;
+  };
   onOpenChange: (open: boolean) => void;
   onCreated: (vault: VaultInfo) => void;
 }
 
 export const CreateVaultWizard: React.FC<CreateVaultWizardProps> = ({
   open,
+  clipboardClearSeconds = 30,
+  defaultKdf,
   onOpenChange,
   onCreated,
 }) => {
@@ -46,9 +55,9 @@ export const CreateVaultWizard: React.FC<CreateVaultWizardProps> = ({
     initialIsMobile ? "mobile" : "desktop"
   );
   const kdfTouchedRef = React.useRef(false);
-  const [memoryMiB, setMemoryMiB] = React.useState(256);
-  const [iterations, setIterations] = React.useState(3);
-  const [parallelism, setParallelism] = React.useState(1);
+  const [memoryMiB, setMemoryMiB] = React.useState(defaultKdf?.memoryMiB ?? 256);
+  const [iterations, setIterations] = React.useState(defaultKdf?.iterations ?? 3);
+  const [parallelism, setParallelism] = React.useState(defaultKdf?.parallelism ?? 1);
   const [password, setPassword] = React.useState("");
   const [confirm, setConfirm] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -61,6 +70,14 @@ export const CreateVaultWizard: React.FC<CreateVaultWizardProps> = ({
 
   const strength = passwordStrength(password);
   const passwordLen = [...password].length;
+
+  React.useEffect(() => {
+    if (!kdfTouchedRef.current && defaultKdf) {
+      setMemoryMiB(defaultKdf.memoryMiB);
+      setIterations(defaultKdf.iterations);
+      setParallelism(defaultKdf.parallelism);
+    }
+  }, [defaultKdf]);
 
   React.useEffect(() => {
     void backend
@@ -80,9 +97,9 @@ export const CreateVaultWizard: React.FC<CreateVaultWizardProps> = ({
     setSuite("xchacha20-poly1305");
     setKdfChoice(isMobile ? "mobile" : "desktop");
     kdfTouchedRef.current = false;
-    setMemoryMiB(256);
-    setIterations(3);
-    setParallelism(1);
+    setMemoryMiB(defaultKdf?.memoryMiB ?? 256);
+    setIterations(defaultKdf?.iterations ?? 3);
+    setParallelism(defaultKdf?.parallelism ?? 1);
     setPassword("");
     setConfirm("");
     setBusy(false);
@@ -223,7 +240,7 @@ export const CreateVaultWizard: React.FC<CreateVaultWizardProps> = ({
   const handleCopyRecovery = async () => {
     if (!recoveryKey) return;
     try {
-      await navigator.clipboard.writeText(recoveryKey);
+      await copySensitiveText(recoveryKey, clipboardClearSeconds);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {

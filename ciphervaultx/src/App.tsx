@@ -14,9 +14,12 @@ import {
 } from "lucide-react";
 import {
   backend,
+  DEFAULT_APP_SETTINGS,
   isTauriRuntime,
+  normalizeAppSettings,
   registerMobilePickerHandler,
   type AppGateStatus,
+  type AppSettings,
   type DevicePickerRequest,
   type VaultInfo,
 } from "@/lib/api";
@@ -59,7 +62,12 @@ export const App: React.FC = () => {
   const [view, setView] = React.useState<ActiveView>({ kind: "dashboard" });
   const [theme, setTheme] = React.useState<ThemeId>(() => loadTheme());
   const [uiStyle, setUiStyle] = React.useState<UiStyleId>(() => loadUiStyle());
-  const [autoLockMinutes, setAutoLockMinutes] = React.useState<number>(10);
+  const [settings, setSettings] = React.useState<AppSettings>(() => ({
+    ...DEFAULT_APP_SETTINGS,
+    theme: loadTheme(),
+    ui_style: loadUiStyle(),
+  }));
+  const [stealthRevealed, setStealthRevealed] = React.useState(false);
   const [wizardOpen, setWizardOpen] = React.useState(false);
   const [addExistingOpen, setAddExistingOpen] = React.useState(false);
   const [addExistingError, setAddExistingError] = React.useState<string | null>(null);
@@ -113,7 +121,9 @@ export const App: React.FC = () => {
         void refreshVaults();
       }
     });
-    void backend.getSettings().then((s) => {
+    void backend.getSettings().then((raw) => {
+      const s = normalizeAppSettings(raw);
+      setSettings(s);
       if (isValidTheme(s.theme)) {
         setTheme(s.theme);
         applyTheme(s.theme);
@@ -122,7 +132,6 @@ export const App: React.FC = () => {
         setUiStyle(s.ui_style);
         applyUiStyle(s.ui_style);
       }
-      setAutoLockMinutes(s.auto_lock_minutes);
     });
     void backend
       .isMobile()
@@ -149,6 +158,7 @@ export const App: React.FC = () => {
 
     void listen<string[]>("vault-auto-locked", () => {
       void refreshVaults();
+      setStealthRevealed(false);
       setView({ kind: "dashboard" });
     }).then((fn) => {
       unlistenAutoLock = fn;
@@ -157,6 +167,7 @@ export const App: React.FC = () => {
     void listen("app-gate-locked", () => {
       void backend.getAppGateStatus().then(setGateStatus);
       setVaults([]);
+      setStealthRevealed(false);
       setView({ kind: "dashboard" });
     }).then((fn) => {
       unlistenGateLock = fn;
@@ -173,6 +184,7 @@ export const App: React.FC = () => {
     const next = await backend.lockAppGate();
     setGateStatus(next);
     setVaults([]);
+    setStealthRevealed(false);
     setView({ kind: "dashboard" });
   };
 
@@ -224,6 +236,7 @@ export const App: React.FC = () => {
   const handleLockAll = async () => {
     await backend.lockAllVaults();
     await refreshVaults();
+    setStealthRevealed(false);
     if (view.kind === "explorer") {
       setView({ kind: "dashboard" });
     }
@@ -237,37 +250,44 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleClearRecentVaults = async (): Promise<number> => {
+    const count = await backend.clearRecentVaults();
+    await refreshVaults();
+    setStealthRevealed(false);
+    if (view.kind === "explorer") {
+      setView({ kind: "dashboard" });
+    }
+    return count;
+  };
+
+  const handleUpdateSettings = async (patch: Partial<AppSettings>): Promise<void> => {
+    const next: AppSettings = {
+      ...settings,
+      ...patch,
+      theme: patch.theme ?? theme,
+      ui_style: patch.ui_style ?? uiStyle,
+    };
+    await backend.updateSettings(next);
+    setSettings(next);
+    if (patch.hide_recent_vaults === true) {
+      setStealthRevealed(false);
+    }
+  };
+
   const handleThemeChange = async (next: ThemeId) => {
     setTheme(next);
     applyTheme(next);
-    await backend.updateSettings({
-      theme: next,
-      ui_style: uiStyle,
-      auto_lock_minutes: autoLockMinutes,
-    });
+    await handleUpdateSettings({ theme: next });
   };
 
   const handleUiStyleChange = async (next: UiStyleId) => {
     setUiStyle(next);
     applyUiStyle(next);
-    await backend.updateSettings({
-      theme,
-      ui_style: next,
-      auto_lock_minutes: autoLockMinutes,
-    });
+    await handleUpdateSettings({ ui_style: next });
   };
 
   const handleQuickToggleTheme = () => {
     void handleThemeChange(nextQuickTheme(theme));
-  };
-
-  const handleAutoLockChange = async (minutes: number) => {
-    setAutoLockMinutes(minutes);
-    await backend.updateSettings({
-      theme,
-      ui_style: uiStyle,
-      auto_lock_minutes: minutes,
-    });
   };
 
   const selectView = (next: ActiveView) => {
@@ -279,10 +299,15 @@ export const App: React.FC = () => {
     view.kind === "explorer" ? vaults.find((v) => v.id === view.vaultId) : undefined;
   const anyUnlocked = vaults.some((v) => v.unlocked);
   const isDark = resolveMode(theme) === "dark";
+  const defaultKdf = {
+    memoryMiB: settings.default_kdf_memory_mib,
+    iterations: settings.default_kdf_iterations,
+    parallelism: settings.default_kdf_parallelism,
+  };
 
   return (
     <div
-      className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-background text-foreground md:flex-row"
+      className="flex h-[100dvh] w-screen max-w-full flex-col overflow-hidden bg-background text-foreground md:flex-row"
       onPointerDown={() => void backend.touchActivity()}
     >
       {/* Mobile top bar (< 768px) with safe-area padding for iPhone notch / Android status bar */}
@@ -290,7 +315,7 @@ export const App: React.FC = () => {
         className="surface-glass flex shrink-0 items-center justify-between border-b border-border px-4 py-3 md:hidden"
         style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
@@ -302,14 +327,16 @@ export const App: React.FC = () => {
           <img
             src="/logo.png"
             alt="Fortress CipherVaultX"
-            className="h-7 w-7 rounded-md border border-primary/30 object-cover"
+            className="h-7 w-7 shrink-0 rounded-md border border-primary/30 object-cover"
           />
-          <div>
-            <div className="text-sm font-semibold leading-tight tracking-tight">CipherVaultX</div>
-            <div className="text-[10px] text-muted-foreground">Fortress · v0.3.0</div>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold leading-tight tracking-tight">
+              CipherVaultX
+            </div>
+            <div className="text-[10px] text-muted-foreground">Fortress · v0.4.0</div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={handleQuickToggleTheme}
@@ -337,6 +364,8 @@ export const App: React.FC = () => {
           vaults={vaults}
           view={view}
           theme={theme}
+          hideRecentVaults={settings.hide_recent_vaults}
+          stealthRevealed={stealthRevealed}
           onQuickToggleTheme={handleQuickToggleTheme}
           onSelectView={selectView}
           onCreateVault={() => setWizardOpen(true)}
@@ -364,6 +393,8 @@ export const App: React.FC = () => {
               vaults={vaults}
               view={view}
               theme={theme}
+              hideRecentVaults={settings.hide_recent_vaults}
+              stealthRevealed={stealthRevealed}
               onQuickToggleTheme={handleQuickToggleTheme}
               onSelectView={selectView}
               onCreateVault={() => {
@@ -379,10 +410,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main className="flex-1 overflow-y-auto">
+      <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
         {view.kind === "dashboard" && (
           <VaultDashboard
             vaults={vaults}
+            hideRecentVaults={settings.hide_recent_vaults}
+            hideVaultPaths={settings.hide_vault_paths}
+            stealthRevealed={stealthRevealed}
+            onToggleStealthReveal={() => setStealthRevealed((v) => !v)}
             onCreateVault={() => setWizardOpen(true)}
             onAddExisting={handleAddExisting}
             onRequestUnlock={(v) => setUnlockTarget(v)}
@@ -404,26 +439,34 @@ export const App: React.FC = () => {
                   }
                 : null
             }
+            secureWipeOriginals={settings.secure_wipe_originals}
+            confirmBeforeMove={settings.confirm_before_move}
             onLock={handleLockVault}
           />
         )}
 
-        {view.kind === "backups" && <AutoBackupsView vaults={vaults} />}
+        {view.kind === "backups" && (
+          <AutoBackupsView vaults={vaults} hideVaultPaths={settings.hide_vault_paths} />
+        )}
 
-        {view.kind === "generator" && <PasswordGeneratorView />}
+        {view.kind === "generator" && (
+          <PasswordGeneratorView clipboardClearSeconds={settings.clipboard_clear_seconds} />
+        )}
 
-        {view.kind === "tools" && <ToolsView />}
+        {view.kind === "tools" && <ToolsView defaultKdf={defaultKdf} />}
 
         {view.kind === "settings" && (
           <SettingsView
             theme={theme}
             uiStyle={uiStyle}
-            autoLockMinutes={autoLockMinutes}
+            settings={settings}
+            isMobile={isMobilePlatform}
             vaults={vaults}
             gateStatus={gateStatus}
             onThemeChange={handleThemeChange}
             onUiStyleChange={handleUiStyleChange}
-            onAutoLockChange={handleAutoLockChange}
+            onUpdateSettings={handleUpdateSettings}
+            onClearRecentVaults={handleClearRecentVaults}
             onLockAppGate={() => void handleLockAppGate()}
           />
         )}
@@ -494,6 +537,8 @@ export const App: React.FC = () => {
 
       <CreateVaultWizard
         open={wizardOpen}
+        clipboardClearSeconds={settings.clipboard_clear_seconds}
+        defaultKdf={defaultKdf}
         onOpenChange={setWizardOpen}
         onCreated={async (created) => {
           await refreshVaults();
@@ -516,6 +561,7 @@ export const App: React.FC = () => {
 
       <UnlockDialog
         vault={unlockTarget}
+        hideVaultPaths={settings.hide_vault_paths}
         onClose={() => setUnlockTarget(null)}
         onUnlocked={async (unlocked) => {
           setUnlockTarget(null);

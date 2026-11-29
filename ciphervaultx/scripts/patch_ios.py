@@ -21,7 +21,7 @@ def read_app_version() -> str:
         data = json.load(open(conf, encoding="utf-8"))
         if isinstance(data.get("version"), str) and data["version"].strip():
             return data["version"].strip()
-    return "0.3.0"
+    return "0.4.0"
 
 
 def patch_pbxproj() -> None:

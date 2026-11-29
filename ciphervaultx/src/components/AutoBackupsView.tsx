@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  Bell,
   CloudUpload,
   FolderOpen,
   Lock,
@@ -21,6 +22,7 @@ import {
   type VaultInfo,
 } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { maskVaultPath } from "@/lib/opsec";
 import { MIN_PASSWORD_CHARS } from "@/lib/password";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -38,9 +40,32 @@ import { Select } from "./ui/select";
 
 interface AutoBackupsViewProps {
   vaults: VaultInfo[];
+  hideVaultPaths?: boolean;
 }
 
 type KdfChoice = "mobile" | "desktop" | "high" | "custom";
+
+function scheduleIntervalSecs(s: BackupSchedule): number | null {
+  switch (s) {
+    case "hours12":
+      return 12 * 3600;
+    case "hours24":
+      return 24 * 3600;
+    case "days7":
+      return 7 * 24 * 3600;
+    default:
+      return null;
+  }
+}
+
+function isJobDue(job: BackupJob): boolean {
+  if (!job.enabled) return false;
+  const interval = scheduleIntervalSecs(job.schedule);
+  if (interval === null) return false;
+  if (!job.last_run_unix) return true;
+  const now = Math.floor(Date.now() / 1000);
+  return now - job.last_run_unix >= interval;
+}
 
 function scheduleLabel(s: BackupSchedule): string {
   switch (s) {
@@ -64,7 +89,10 @@ function formatUnix(secs: number | null): string {
   }
 }
 
-export const AutoBackupsView: React.FC<AutoBackupsViewProps> = ({ vaults }) => {
+export const AutoBackupsView: React.FC<AutoBackupsViewProps> = ({
+  vaults,
+  hideVaultPaths = false,
+}) => {
   const initialIsMobile =
     typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
@@ -332,15 +360,16 @@ export const AutoBackupsView: React.FC<AutoBackupsViewProps> = ({ vaults }) => {
       j.mode === "vault_mirror" &&
       vaults.some((v) => v.id === j.target_vault_id && v.unlocked)
   ).length;
+  const dueJobsCount = jobs.filter(isJobDue).length;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-4 md:space-y-8 md:p-8">
+    <div className="mx-auto max-w-4xl space-y-6 overflow-x-hidden p-4 md:space-y-8 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">Automated Encrypted Backups</h1>
           <p className="text-sm text-muted-foreground">
-            Incremental Zero-Knowledge vault mirroring and atomic cloud-ready{" "}
-            <code>.zip.cvxenc</code> snapshots.
+            Incremental SHA-256 vault mirroring (append-only, never deletes vault copies) and
+            atomic cloud-ready <code>.zip.cvxenc</code> snapshots.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -359,13 +388,35 @@ export const AutoBackupsView: React.FC<AutoBackupsViewProps> = ({ vaults }) => {
         </div>
       </div>
 
+      {dueJobsCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/10 px-4 py-3 text-xs text-primary">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>Scheduled Backup Reminder:</strong> {dueJobsCount} backup profile(s) are due
+              for sync.
+            </span>
+          </div>
+          {mirrorUnlockedCount > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={syncingAll}
+              onClick={() => void handleSyncAll()}
+            >
+              Sync Due Mirrors
+            </Button>
+          )}
+        </div>
+      )}
+
       <div className="flex items-start gap-2.5 rounded-xl border border-primary/30 bg-primary/5 p-3.5 text-xs text-muted-foreground">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
         <span>
-          <strong className="text-foreground">Zero-Knowledge Manifest:</strong> Incremental sync
-          manifests store only SHA-256 hashes of relative paths — zero plaintext filenames are ever
-          saved to JSON, symlinks are strictly ignored, and snapshots compress inside an RAII
-          TempDir before atomic encryption.
+          <strong className="text-foreground">Zero-Knowledge SHA-256 Manifest:</strong> Sync only
+          transfers new or modified files (verified by SHA-256 content hash), never deletes vault
+          copies when files leave the source folder, stores zero plaintext paths in JSON, and
+          strictly skips symlinks.
         </span>
       </div>
 
@@ -402,6 +453,7 @@ export const AutoBackupsView: React.FC<AutoBackupsViewProps> = ({ vaults }) => {
             const targetVault = vaults.find((v) => v.id === job.target_vault_id);
             const isMirrorLocked = job.mode === "vault_mirror" && !targetVault?.unlocked;
             const isRunning = runningJobId === job.id;
+            const due = isJobDue(job);
             return (
               <div
                 key={job.id}
@@ -414,18 +466,23 @@ export const AutoBackupsView: React.FC<AutoBackupsViewProps> = ({ vaults }) => {
                       {job.mode === "vault_mirror" ? "Vault Mirror" : "Encrypted Snapshot"}
                     </Badge>
                     <Badge variant="outline">{scheduleLabel(job.schedule)}</Badge>
+                    {due && <Badge variant="default">Due Now</Badge>}
                     {job.auto_run_on_unlock && job.mode === "vault_mirror" && (
                       <Badge variant="outline">Auto on Unlock</Badge>
                     )}
                     {!job.enabled && <Badge variant="destructive">Paused</Badge>}
                   </div>
                   <p className="truncate font-mono text-xs text-muted-foreground">
-                    From: {job.source_dir}
+                    From: {maskVaultPath(job.source_dir, hideVaultPaths)}
                   </p>
                   <p className="truncate font-mono text-xs text-muted-foreground">
                     {job.mode === "vault_mirror"
                       ? `To Vault: ${targetVault?.name ?? "Unknown"} → ${job.target_vault_dir ?? "/Backups"}`
-                      : `To Folder: ${job.target_output_dir ?? "App Exports"}`}
+                      : `To Folder: ${
+                          job.target_output_dir
+                            ? maskVaultPath(job.target_output_dir, hideVaultPaths)
+                            : "App Exports"
+                        }`}
                   </p>
                   <div className="text-[11px] text-muted-foreground">
                     Last run: {formatUnix(job.last_run_unix)}

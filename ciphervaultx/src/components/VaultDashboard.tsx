@@ -1,5 +1,7 @@
 import * as React from "react";
 import {
+  Eye,
+  EyeOff,
   FolderOpen,
   FolderPlus,
   Lock,
@@ -10,12 +12,17 @@ import {
   Unlock,
 } from "lucide-react";
 import type { VaultInfo } from "@/lib/api";
+import { maskVaultPath } from "@/lib/opsec";
 import { cn } from "@/lib/utils";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 
 interface VaultDashboardProps {
   vaults: VaultInfo[];
+  hideRecentVaults?: boolean;
+  hideVaultPaths?: boolean;
+  stealthRevealed?: boolean;
+  onToggleStealthReveal?: () => void;
   onCreateVault: () => void;
   onAddExisting: () => void;
   onRequestUnlock: (vault: VaultInfo) => void;
@@ -26,6 +33,10 @@ interface VaultDashboardProps {
 
 export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   vaults,
+  hideRecentVaults = false,
+  hideVaultPaths = false,
+  stealthRevealed = false,
+  onToggleStealthReveal,
   onCreateVault,
   onAddExisting,
   onRequestUnlock,
@@ -34,15 +45,16 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   onRemoveVault,
 }) => {
   const unlockedCount = vaults.filter((v) => v.unlocked).length;
+  const stealthConcealed = hideRecentVaults && !stealthRevealed;
 
   return (
-    <div className="hero-glow min-h-full">
+    <div className="hero-glow min-h-full overflow-x-hidden">
       <div className="mx-auto max-w-4xl space-y-6 p-4 md:space-y-8 md:p-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary">
               <Sparkles className="h-3 w-3" />
-              Fortress · CVZ v1 · v0.3.0
+              Fortress · CVZ v1 · v0.4.0
             </div>
             <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">Encrypted Vaults</h1>
             <p className="text-sm text-muted-foreground">
@@ -50,6 +62,21 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {hideRecentVaults && onToggleStealthReveal && (
+              <Button variant="outline" size="sm" onClick={onToggleStealthReveal}>
+                {stealthConcealed ? (
+                  <>
+                    <Eye className="h-4 w-4" />
+                    Reveal
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="h-4 w-4" />
+                    Hide
+                  </>
+                )}
+              </Button>
+            )}
             <Button variant="outline" onClick={onAddExisting}>
               <FolderPlus className="h-4 w-4" />
               Add Existing
@@ -67,7 +94,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               Vaults
             </div>
             <div className="mt-1 text-xl font-semibold tracking-tight md:text-2xl">
-              {vaults.length}
+              {stealthConcealed ? "••" : vaults.length}
             </div>
           </div>
           <div className="rounded-xl border border-border bg-card/85 p-3.5 shadow-sm md:p-4">
@@ -78,10 +105,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <span
                 className={cn(
                   "h-2.5 w-2.5 rounded-full",
-                  unlockedCount > 0 ? "bg-primary shadow-[0_0_8px_hsl(var(--primary))]" : "bg-muted-foreground/40"
+                  unlockedCount > 0
+                    ? "bg-primary shadow-[0_0_8px_hsl(var(--primary))]"
+                    : "bg-muted-foreground/40"
                 )}
               />
-              {unlockedCount}
+              {stealthConcealed ? "••" : unlockedCount}
             </div>
           </div>
           <div className="rounded-xl border border-border bg-card/85 p-3.5 shadow-sm md:p-4">
@@ -95,7 +124,30 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           </div>
         </div>
 
-        {vaults.length === 0 ? (
+        {stealthConcealed ? (
+          <div className="rounded-2xl border border-dashed border-primary/40 bg-card/80 p-8 text-center shadow-sm md:p-12">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-primary/30 bg-primary/10">
+              <EyeOff className="h-7 w-7 text-primary" />
+            </div>
+            <p className="text-base font-semibold">Stealth Mode Active</p>
+            <p className="mx-auto mt-1.5 max-w-md text-sm text-muted-foreground">
+              Recent vault names, counts, and paths are concealed on screen. Tap Reveal temporarily
+              to access your vaults or open an existing folder directly.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              {onToggleStealthReveal && (
+                <Button onClick={onToggleStealthReveal}>
+                  <Eye className="h-4 w-4" />
+                  Reveal Recent Vaults
+                </Button>
+              )}
+              <Button variant="outline" onClick={onAddExisting}>
+                <FolderPlus className="h-4 w-4" />
+                Open Existing Folder
+              </Button>
+            </div>
+          </div>
+        ) : vaults.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border bg-card/80 p-8 text-center shadow-sm md:p-12">
             <img
               src="/logo.png"
@@ -146,7 +198,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     </Badge>
                     {v.summary && <Badge variant="outline">{v.summary.suite}</Badge>}
                   </div>
-                  <p className="truncate font-mono text-xs text-muted-foreground">{v.path}</p>
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {maskVaultPath(v.path, hideVaultPaths)}
+                  </p>
                 </div>
 
                 <div className="flex items-center gap-2">

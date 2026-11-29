@@ -1,5 +1,6 @@
 import * as React from "react";
 import { backend, type VaultInfo } from "@/lib/api";
+import { maskVaultPath } from "@/lib/opsec";
 import { MIN_PASSWORD_CHARS } from "@/lib/password";
 import { Button } from "./ui/button";
 import {
@@ -15,6 +16,7 @@ import { Label } from "./ui/label";
 
 interface UnlockDialogProps {
   vault: VaultInfo | null;
+  hideVaultPaths?: boolean;
   onClose: () => void;
   onUnlocked: (vault: VaultInfo) => void;
 }
@@ -23,6 +25,7 @@ type Mode = "password" | "recovery" | "reset";
 
 export const UnlockDialog: React.FC<UnlockDialogProps> = ({
   vault,
+  hideVaultPaths = false,
   onClose,
   onUnlocked,
 }) => {
@@ -83,7 +86,7 @@ export const UnlockDialog: React.FC<UnlockDialogProps> = ({
           <DialogHeader>
             <DialogTitle>Unlock {vault.name}</DialogTitle>
             <DialogDescription className="truncate font-mono text-xs">
-              {vault.path}
+              {maskVaultPath(vault.path, hideVaultPaths)}
             </DialogDescription>
           </DialogHeader>
 
