@@ -62,7 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
           <div>
             <div className="text-sm font-semibold tracking-tight">Fortress</div>
-            <div className="text-[11px] text-muted-foreground">CipherVaultX · v0.5.0</div>
+            <div className="text-[11px] text-muted-foreground">CipherVaultX · v0.6.0</div>
           </div>
         </div>
         <Button

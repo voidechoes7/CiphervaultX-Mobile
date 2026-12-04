@@ -43,9 +43,11 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
   const initialIsMobile =
     typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-  // Standard ZIP / 7z archive utilities (optional AES-256 compatible with 7-Zip/Keka/Windows/macOS)
-  const [archiveFormat, setArchiveFormat] = React.useState<ArchiveFormatChoice>("zip");
+  // Standard ZIP / 7z archive utilities (with 7-Zip split volumes + RAR4/5/7 decryption)
+  const [archiveFormat, setArchiveFormat] = React.useState<ArchiveFormatChoice>("7z");
   const [archivePassword, setArchivePassword] = React.useState("");
+  const [volumePreset, setVolumePreset] = React.useState<string>("none");
+  const [customVolumeMiB, setCustomVolumeMiB] = React.useState<number>(100);
   const [archiveBusy, setArchiveBusy] = React.useState(false);
   const [archiveStatus, setArchiveStatus] = React.useState<string | null>(null);
   const [archiveError, setArchiveError] = React.useState<string | null>(null);
@@ -202,6 +204,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
     }
   };
 
+  const resolveVolumeSizeBytes = (): number | null => {
+    if (volumePreset === "none") return null;
+    if (volumePreset === "custom") {
+      const mib = Math.max(1, Math.min(16384, Math.round(customVolumeMiB || 100)));
+      return mib * 1024 * 1024;
+    }
+    const parsed = Number(volumePreset);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed * 1024 * 1024 : null;
+  };
+
   const handleCompressFolder = async () => {
     setArchiveError(null);
     setArchiveStatus(null);
@@ -214,15 +226,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
     if (!dstArchive) return;
 
     const pw = archivePassword.trim() ? archivePassword : null;
+    const volBytes = resolveVolumeSizeBytes();
     setArchiveBusy(true);
     try {
       const res =
         ext === "7z"
-          ? await backend.compressTo7z([folder], dstArchive, pw)
-          : await backend.compressToZip([folder], dstArchive, pw);
-      setLastCompressedArchive(res.path);
+          ? await backend.compressTo7z([folder], dstArchive, pw, volBytes)
+          : await backend.compressToZip([folder], dstArchive, pw, volBytes);
+      setLastCompressedArchive(res.volumes && res.volumes > 1 ? null : res.path);
+      const volNote = res.volumes && res.volumes > 1 ? ` across ${res.volumes} volumes` : "";
       setArchiveStatus(
-        `${pw ? "Encrypted (AES-256) & compressed" : "Compressed"} ${res.entries} entries (${formatBytes(res.bytes)}) to ${res.path}`
+        `${pw ? "Encrypted (AES-256) & compressed" : "Compressed"} ${res.entries} entries (${formatBytes(res.bytes)}${volNote}) to ${res.path}`
       );
       if (pw) setArchivePassword("");
     } catch (err) {
@@ -243,15 +257,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
     if (!dstArchive) return;
 
     const pw = archivePassword.trim() ? archivePassword : null;
+    const volBytes = resolveVolumeSizeBytes();
     setArchiveBusy(true);
     try {
       const res =
         ext === "7z"
-          ? await backend.compressTo7z(files, dstArchive, pw)
-          : await backend.compressToZip(files, dstArchive, pw);
-      setLastCompressedArchive(res.path);
+          ? await backend.compressTo7z(files, dstArchive, pw, volBytes)
+          : await backend.compressToZip(files, dstArchive, pw, volBytes);
+      setLastCompressedArchive(res.volumes && res.volumes > 1 ? null : res.path);
+      const volNote = res.volumes && res.volumes > 1 ? ` across ${res.volumes} volumes` : "";
       setArchiveStatus(
-        `${pw ? "Encrypted (AES-256) & compressed" : "Compressed"} ${res.entries} entries (${formatBytes(res.bytes)}) to ${res.path}`
+        `${pw ? "Encrypted (AES-256) & compressed" : "Compressed"} ${res.entries} entries (${formatBytes(res.bytes)}${volNote}) to ${res.path}`
       );
       if (pw) setArchivePassword("");
     } catch (err) {
@@ -275,6 +291,31 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
       const res = await backend.extractArchive(archivePath, dstDir, pw);
       setArchiveStatus(
         `Extracted ${res.entries} entries (${formatBytes(res.bytes)}) into ${res.path}`
+      );
+      if (pw) setArchivePassword("");
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
+  const handleExtractArchiveParts = async () => {
+    setArchiveError(null);
+    setArchiveStatus(null);
+    const parts = await backend.pickFilesToImport();
+    if (parts.length === 0) return;
+    const dstDir = await backend.pickFolder("Select destination folder for extracted files");
+    if (!dstDir) return;
+
+    const pw = archivePassword.trim() ? archivePassword : null;
+    setArchiveBusy(true);
+    try {
+      const res = await backend.extractArchiveParts(parts, dstDir, pw);
+      setArchiveStatus(
+        `Extracted ${res.entries} entries (${formatBytes(res.bytes)}) from ${parts.length} volume part${
+          parts.length > 1 ? "s" : ""
+        } into ${res.path}`
       );
       if (pw) setArchivePassword("");
     } catch (err) {
@@ -340,33 +381,45 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
     <div className="mx-auto max-w-4xl space-y-6 overflow-x-hidden p-4 md:space-y-8 md:p-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          Standard Archives, .cvxenc &amp; Cryptomator
+          Split Volumes (ZIP / 7z), RAR Decrypt, .cvxenc &amp; Cryptomator
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Create or extract standard <code>.zip</code> / <code>.7z</code> archives (plain or
-          AES-256 compatible with 7-Zip / Keka / Windows / macOS), encrypt standalone Fortress{" "}
+          Create or extract standard <code>.7z</code> / <code>.zip</code> archives (single file or
+          7-Zip split volumes <code>.001/.002</code>, optional AES-256), decrypt <code>.rar</code>{" "}
+          (RAR4/RAR5/RAR7 + multi-volume), encrypt standalone post-quantum safe{" "}
           <code>.cvxenc</code> files, or open Cryptomator Format 8 vaults.
         </p>
       </div>
 
-      {/* Section 1: Standard ZIP & 7z Archives (Cross-tool compatible, optional AES-256) */}
+      {/* Section 1: Standard ZIP / 7z Split Volumes & RAR Decryption */}
       <section className="space-y-4 rounded-xl border border-border bg-card p-4 shadow-sm md:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <FolderArchive className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-medium">Standard Archives (ZIP &amp; 7z)</h2>
-                <Badge variant="outline">7-Zip / Keka / Windows / macOS</Badge>
+                <h2 className="text-base font-medium">
+                  ZIP / 7z Split Volumes &amp; RAR Decryption
+                </h2>
+                <Badge variant="outline">7-Zip / WinRAR / Keka Compatible</Badge>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Compress files or folders to standard <code>.zip</code> (WinZip AE-2 AES-256) or{" "}
-                <code>.7z</code> (LZMA2 + AES-256), and extract with Zip-Slip, symlink, and 2 GiB
-                bomb guards.
+                Compress to <code>.7z</code> (recommended: LZMA2 + AES-256 + SHA-256×2¹⁹ KDF) or{" "}
+                <code>.zip</code> (WinZip AE-2 AES-256) with optional split volumes (
+                <code>.001/.002</code>), and decrypt <code>.7z</code>, <code>.zip</code>, or{" "}
+                <code>.rar</code> with Zip-Slip, symlink, and 2 GiB bomb guards.
               </p>
             </div>
           </div>
           <div className="flex gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={archiveFormat === "7z" ? "secondary" : "ghost"}
+              onClick={() => setArchiveFormat("7z")}
+            >
+              .7z (Stronger)
+            </Button>
             <Button
               type="button"
               size="sm"
@@ -375,29 +428,58 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
             >
               .zip (AE-2)
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={archiveFormat === "7z" ? "secondary" : "ghost"}
-              onClick={() => setArchiveFormat("7z")}
-            >
-              .7z (LZMA2)
-            </Button>
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="std-archive-pw">
-            Archive Password (optional — enables AES-256 encryption / decryption)
-          </Label>
-          <Input
-            id="std-archive-pw"
-            type="password"
-            value={archivePassword}
-            onChange={(e) => setArchivePassword(e.target.value)}
-            placeholder="Leave empty for unencrypted archive, or enter AES-256 password"
-            disabled={archiveBusy}
-          />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="std-archive-pw">
+              Archive Password (optional — AES-256 encryption / decryption)
+            </Label>
+            <Input
+              id="std-archive-pw"
+              type="password"
+              value={archivePassword}
+              onChange={(e) => setArchivePassword(e.target.value)}
+              placeholder="Leave empty for unencrypted, or enter AES-256 password"
+              disabled={archiveBusy}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="std-vol-size">Split into Volumes (like 7-Zip Windows)</Label>
+            <div className="flex gap-2">
+              <Select
+                id="std-vol-size"
+                value={volumePreset}
+                onChange={(e) => setVolumePreset(e.target.value)}
+                disabled={archiveBusy}
+              >
+                <option value="none">Single file (no split)</option>
+                <option value="10">10 MiB (.001, .002…)</option>
+                <option value="25">25 MiB (Email / Discord)</option>
+                <option value="50">50 MiB</option>
+                <option value="100">100 MiB (Cloud / GitHub)</option>
+                <option value="250">250 MiB</option>
+                <option value="500">500 MiB</option>
+                <option value="700">700 MiB (CD)</option>
+                <option value="1024">1024 MiB (1 GiB)</option>
+                <option value="4096">4096 MiB (FAT32 USB)</option>
+                <option value="custom">Custom size (MiB)…</option>
+              </Select>
+              {volumePreset === "custom" && (
+                <Input
+                  type="number"
+                  min={1}
+                  max={16384}
+                  value={customVolumeMiB}
+                  onChange={(e) => setCustomVolumeMiB(Number(e.target.value))}
+                  className="w-28"
+                  aria-label="Custom volume size in MiB"
+                  disabled={archiveBusy}
+                />
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -409,8 +491,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
           >
             <FolderArchive className="h-4 w-4" />
             {archivePassword.trim()
-              ? `Encrypt Folder → .${archiveFormat}`
-              : `Compress Folder → .${archiveFormat}`}
+              ? `Encrypt Folder → .${archiveFormat}${volumePreset !== "none" ? ".001" : ""}`
+              : `Compress Folder → .${archiveFormat}${volumePreset !== "none" ? ".001" : ""}`}
           </Button>
           <Button
             type="button"
@@ -420,8 +502,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
           >
             <FileArchive className="h-4 w-4" />
             {archivePassword.trim()
-              ? `Encrypt Files → .${archiveFormat}`
-              : `Compress Files → .${archiveFormat}`}
+              ? `Encrypt Files → .${archiveFormat}${volumePreset !== "none" ? ".001" : ""}`
+              : `Compress Files → .${archiveFormat}${volumePreset !== "none" ? ".001" : ""}`}
           </Button>
           <Button
             type="button"
@@ -429,7 +511,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ defaultKdf }) => {
             onClick={() => void handleExtractArchive()}
           >
             <PackageOpen className="h-4 w-4" />
-            {archivePassword.trim() ? "Decrypt & Extract .zip / .7z" : "Extract .zip / .7z"}
+            {archivePassword.trim()
+              ? "Decrypt & Extract (.zip / .7z / .rar / .001)"
+              : "Extract (.zip / .7z / .rar / .001)"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={archiveBusy}
+            onClick={() => void handleExtractArchiveParts()}
+          >
+            <PackageOpen className="h-4 w-4" />
+            Select Multi-Volume Parts
           </Button>
         </div>
 

@@ -1392,6 +1392,8 @@ pub struct ArchiveOpResult {
     pub path: String,
     pub bytes: u64,
     pub entries: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1646,6 +1648,7 @@ pub async fn compress_to_zip(
     src_paths: Vec<String>,
     dst_zip_path: Option<String>,
     password: Option<String>,
+    volume_size_bytes: Option<u64>,
 ) -> Result<ArchiveOpResult, String> {
     require_gate(&state)?;
     if src_paths.is_empty() {
@@ -1672,17 +1675,19 @@ pub async fn compress_to_zip(
             }
         };
 
-        let report = cvz_core::archive::compress_paths_to_zip_with_password(
+        let report = cvz_core::archive::compress_paths_to_zip_volumes(
             &resolved_paths,
             &dst,
             password.as_deref(),
+            volume_size_bytes,
         )
         .map_err(|e| e.to_string())?;
         drop(staged_files);
         Ok(ArchiveOpResult {
-            path: dst.to_string_lossy().to_string(),
+            path: report.primary_path.to_string_lossy().to_string(),
             bytes: report.bytes,
             entries: report.entries,
+            volumes: Some(report.volume_paths.len()),
         })
     })
     .await
@@ -1696,6 +1701,7 @@ pub async fn compress_to_7z(
     src_paths: Vec<String>,
     dst_archive_path: Option<String>,
     password: Option<String>,
+    volume_size_bytes: Option<u64>,
 ) -> Result<ArchiveOpResult, String> {
     require_gate(&state)?;
     if src_paths.is_empty() {
@@ -1722,14 +1728,19 @@ pub async fn compress_to_7z(
             }
         };
 
-        let report =
-            cvz_core::archive::compress_paths_to_7z(&resolved_paths, &dst, password.as_deref())
-                .map_err(|e| e.to_string())?;
+        let report = cvz_core::archive::compress_paths_to_7z_volumes(
+            &resolved_paths,
+            &dst,
+            password.as_deref(),
+            volume_size_bytes,
+        )
+        .map_err(|e| e.to_string())?;
         drop(staged_files);
         Ok(ArchiveOpResult {
-            path: dst.to_string_lossy().to_string(),
+            path: report.primary_path.to_string_lossy().to_string(),
             bytes: report.bytes,
             entries: report.entries,
+            volumes: Some(report.volume_paths.len()),
         })
     })
     .await
@@ -1771,6 +1782,48 @@ pub async fn extract_archive(
             path: dst.to_string_lossy().to_string(),
             bytes: report.bytes,
             entries: report.entries,
+            volumes: None,
+        })
+    })
+    .await
+    .map_err(|_| "background task failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn extract_archive_parts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    src_archive_paths: Vec<String>,
+    dst_dir: Option<String>,
+    password: Option<String>,
+) -> Result<ArchiveOpResult, String> {
+    require_gate(&state)?;
+    if src_archive_paths.is_empty() {
+        return Err("Select at least one archive or volume part.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved_paths, staged_files, first_label) =
+            resolve_archive_sources(&app, &src_archive_paths)?;
+        let dst = match dst_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => normalize_local_path_str(&p),
+            None => registry::default_exports_root()?.join(format!("{first_label}-extracted")),
+        };
+
+        let report = cvz_core::archive::extract_archive_parts_with_password(
+            &resolved_paths,
+            &dst,
+            password.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        drop(staged_files);
+        Ok(ArchiveOpResult {
+            path: dst.to_string_lossy().to_string(),
+            bytes: report.bytes,
+            entries: report.entries,
+            volumes: Some(resolved_paths.len()),
         })
     })
     .await
@@ -1816,6 +1869,7 @@ pub async fn export_dir_as_zip(
             path: dst.to_string_lossy().to_string(),
             bytes: report.bytes,
             entries: report.entries,
+            volumes: None,
         })
     })
     .await

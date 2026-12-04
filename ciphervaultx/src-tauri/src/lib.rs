@@ -83,6 +83,7 @@ pub fn run() {
             commands::compress_to_zip,
             commands::compress_to_7z,
             commands::extract_archive,
+            commands::extract_archive_parts,
             commands::list_backup_jobs,
             commands::save_backup_job,
             commands::delete_backup_job,

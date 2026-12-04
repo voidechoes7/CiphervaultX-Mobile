@@ -360,12 +360,12 @@ export const App: React.FC = () => {
             </div>
             <div className="text-[10px] text-muted-foreground">
               {isPro
-                ? "Bitwarden Pro · v0.5.0"
+                ? "Bitwarden Pro · v0.6.0"
                 : isTouch
-                  ? "Touch XL · v0.5.0"
+                  ? "Touch XL · v0.6.0"
                   : isStudio
-                    ? "Neo Studio · v0.5.0"
-                    : "Fortress · v0.5.0"}
+                    ? "Neo Studio · v0.6.0"
+                    : "Fortress · v0.6.0"}
             </div>
           </div>
         </div>

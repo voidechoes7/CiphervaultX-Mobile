@@ -8,7 +8,7 @@ description = "Core CVZ v1 encrypted vault library (pre-audit)"
 
 [features]
 default = []
-pq = ["dep:ml-kem", "dep:x25519-dalek"]
+pq = ["dep:fips203", "dep:x25519-dalek"]
 
 [dependencies]
 # AES-256-GCM AEAD (MIT OR Apache-2.0)
@@ -53,10 +53,12 @@ zeroize = { version = "1.8", features = ["derive"] }
 zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
 # Pure-Rust 7z compression/extraction with AES-256 (Apache-2.0)
 sevenz-rust = { version = "0.6", default-features = false, features = ["compress", "aes256"] }
+# Pure-Rust RAR 1.3-4.x / RAR5 / RAR7 encrypted & multi-volume extraction (BSD-2-Clause)
+rar-rs = "0.18"
 
-# Optional post-quantum hybrid KEM (OFF by default; pre-1.0, unaudited)
-# ml-kem (MIT OR Apache-2.0), x25519-dalek (BSD-3-Clause)
-ml-kem = { version = "0.2", optional = true }
+# Optional post-quantum hybrid KEM (NIST FIPS 203 ML-KEM-1024 + X25519, CNSA 2.0 Category 5)
+# fips203 (MIT OR Apache-2.0), x25519-dalek (BSD-3-Clause)
+fips203 = { version = "0.4", optional = true }
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
 
 [dev-dependencies]

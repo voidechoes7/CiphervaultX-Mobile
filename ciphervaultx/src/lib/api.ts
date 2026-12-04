@@ -101,6 +101,7 @@ export interface ArchiveOpResult {
   path: string;
   bytes: number;
   entries: number;
+  volumes?: number;
 }
 
 export type BackupMode = "vault_mirror" | "encrypted_snapshot";
@@ -341,15 +342,22 @@ export interface Backend {
   compressToZip(
     srcPaths: string[],
     dstZipPath?: string | null,
-    password?: string | null
+    password?: string | null,
+    volumeSizeBytes?: number | null
   ): Promise<ArchiveOpResult>;
   compressTo7z(
     srcPaths: string[],
     dst7zPath?: string | null,
-    password?: string | null
+    password?: string | null,
+    volumeSizeBytes?: number | null
   ): Promise<ArchiveOpResult>;
   extractArchive(
     srcArchivePath: string,
+    dstDir?: string | null,
+    password?: string | null
+  ): Promise<ArchiveOpResult>;
+  extractArchiveParts(
+    srcArchivePaths: string[],
     dstDir?: string | null,
     password?: string | null
   ): Promise<ArchiveOpResult>;
@@ -475,21 +483,29 @@ const tauriBackend: Backend = {
       dstPath: dstPath ?? null,
       password,
     }),
-  compressToZip: (srcPaths, dstZipPath, password) =>
+  compressToZip: (srcPaths, dstZipPath, password, volumeSizeBytes) =>
     invoke<ArchiveOpResult>("compress_to_zip", {
       srcPaths,
       dstZipPath: dstZipPath ?? null,
       password: password ?? null,
+      volumeSizeBytes: volumeSizeBytes && volumeSizeBytes > 0 ? volumeSizeBytes : null,
     }),
-  compressTo7z: (srcPaths, dstArchivePath, password) =>
+  compressTo7z: (srcPaths, dstArchivePath, password, volumeSizeBytes) =>
     invoke<ArchiveOpResult>("compress_to_7z", {
       srcPaths,
       dstArchivePath: dstArchivePath ?? null,
       password: password ?? null,
+      volumeSizeBytes: volumeSizeBytes && volumeSizeBytes > 0 ? volumeSizeBytes : null,
     }),
   extractArchive: (srcArchivePath, dstDir, password) =>
     invoke<ArchiveOpResult>("extract_archive", {
       srcArchivePath,
+      dstDir: dstDir ?? null,
+      password: password ?? null,
+    }),
+  extractArchiveParts: (srcArchivePaths, dstDir, password) =>
+    invoke<ArchiveOpResult>("extract_archive_parts", {
+      srcArchivePaths,
       dstDir: dstDir ?? null,
       password: password ?? null,
     }),
@@ -837,6 +853,12 @@ function createBrowserMockBackend(): Backend {
       path: dstDir || "/synthetic/app-exports/extracted",
       bytes: 4096,
       entries: 2,
+    }),
+    extractArchiveParts: async (srcArchivePaths, dstDir) => ({
+      path: dstDir || "/synthetic/app-exports/extracted",
+      bytes: 4096,
+      entries: 2,
+      volumes: srcArchivePaths.length,
     }),
     listBackupJobs: async () => [],
     saveBackupJob: async (job) => ({

@@ -1,31 +1,30 @@
-//! Optional hybrid post-quantum key slot (X25519 + ML-KEM-768).
+//! Optional hybrid post-quantum key slot (**X25519 + NIST FIPS 203 ML-KEM-1024**, CNSA 2.0 Category 5).
 //!
-//! HONEST SECURITY NOTE:
-//! - Disabled by default (`pq` Cargo feature).
-//! - Provides NO security benefit for data at rest: AES-256 and XChaCha20 already
-//!   provide adequate post-quantum security against Grover's algorithm.
-//! - Only relevant for future asymmetric key exchange, which is not implemented.
-//! - The `ml-kem` crate is pre-1.0 and unaudited.
+//! SECURITY NOTE:
+//! - Symmetric vault encryption at rest already uses 256-bit XChaCha20-Poly1305 / AES-256-GCM
+//!   and 512-bit AES-SIV-CMAC (128-bit+ effective post-quantum security against Grover's algorithm).
+//! - This hybrid KEM slot protects asymmetric key wrapping against Shor's algorithm (CRQC)
+//!   while retaining classical X25519 defense-in-depth.
 
+use fips203::ml_kem_1024;
+use fips203::traits::{Decaps, Encaps, KeyGen, SerDes};
 use hkdf::Hkdf;
-use ml_kem::kem::{Decapsulate, Encapsulate};
-use ml_kem::{Encoded, EncodedSizeUser, KemCore, MlKem768, MlKem768Params};
 use rand_core::OsRng;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Result, VaultError};
 use crate::secret::Key32;
 
-const HYBRID_KEM_INFO_PREFIX: &[u8] = b"cvz-hybrid-kem-v1\0";
+const HYBRID_KEM_INFO_PREFIX: &[u8] = b"cvz-hybrid-kem-mlkem1024-v2\0";
 const HYBRID_KEM_SALT: &[u8] = b"ciphervaultz";
-const PQ_SLOT_CTX_PREFIX: &[u8] = b"cvz-pq-slot-v1\0";
+const PQ_SLOT_CTX_PREFIX: &[u8] = b"cvz-pq-slot-v2\0";
 
 pub struct HybridPqKeypair {
     x_secret: StaticSecret,
     x_public: [u8; 32],
-    kem_dk: <MlKem768 as KemCore>::DecapsulationKey,
+    kem_dk: ml_kem_1024::DecapsKey,
     kem_ek_bytes: Vec<u8>,
 }
 
@@ -33,8 +32,9 @@ impl HybridPqKeypair {
     pub fn generate() -> Self {
         let x_secret = StaticSecret::random_from_rng(OsRng);
         let x_public = X25519PublicKey::from(&x_secret).to_bytes();
-        let (kem_dk, kem_ek) = MlKem768::generate(&mut OsRng);
-        let kem_ek_bytes = kem_ek.as_bytes().as_slice().to_vec();
+        let (kem_ek, kem_dk) = ml_kem_1024::KG::try_keygen_with_rng(&mut OsRng)
+            .expect("FIPS 203 ML-KEM-1024 keygen with OsRng must succeed");
+        let kem_ek_bytes = kem_ek.into_bytes().to_vec();
         Self {
             x_secret,
             x_public,
@@ -43,7 +43,7 @@ impl HybridPqKeypair {
         }
     }
 
-    /// Public bundle: x_public(32) || kem_public
+    /// Public bundle: x_public(32) || ml_kem_1024_ek(1568)
     pub fn public_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(32 + self.kem_ek_bytes.len());
         out.extend_from_slice(&self.x_public);
@@ -61,15 +61,19 @@ impl HybridPqKeypair {
         let eph_pub = X25519PublicKey::from(*x25519_epk);
         let ss_x = self.x_secret.diffie_hellman(&eph_pub);
 
-        let ct_arr = ml_kem::Ciphertext::<MlKem768>::try_from(mlkem_ct)
+        let ct_arr: [u8; ml_kem_1024::CT_LEN] = mlkem_ct
+            .try_into()
+            .map_err(|_| VaultError::InvalidCredentials)?;
+        let ct = ml_kem_1024::CipherText::try_from_bytes(ct_arr)
             .map_err(|_| VaultError::InvalidCredentials)?;
         let ss_k = self
             .kem_dk
-            .decapsulate(&ct_arr)
+            .try_decaps(&ct)
             .map_err(|_| VaultError::InvalidCredentials)?;
+        let ss_k_bytes = Zeroizing::new(ss_k.into_bytes());
 
         derive_hybrid_kek(
-            ss_k.as_slice(),
+            ss_k_bytes.as_slice(),
             ss_x.as_bytes(),
             mlkem_ct,
             x25519_epk,
@@ -86,13 +90,13 @@ pub struct HybridEncapsulation {
     pub kek: Key32,
 }
 
-/// Encapsulate a KEK to a recipient's `public_bytes` (x_public(32) || kem_public).
+/// Encapsulate a KEK to a recipient's `public_bytes` (x_public(32) || ml_kem_1024_ek(1568)).
 pub fn encapsulate_kek(
     recipient_public: &[u8],
     vault_id: &[u8; 16],
     label: &str,
 ) -> Result<HybridEncapsulation> {
-    if recipient_public.len() <= 32 {
+    if recipient_public.len() != 32 + ml_kem_1024::EK_LEN {
         return Err(VaultError::InvalidConfig);
     }
     let recip_x_bytes: [u8; 32] = recipient_public[0..32]
@@ -100,22 +104,24 @@ pub fn encapsulate_kek(
         .map_err(|_| VaultError::InvalidConfig)?;
     let recip_x = X25519PublicKey::from(recip_x_bytes);
 
-    let ek_encoded =
-        Encoded::<<MlKem768 as KemCore>::EncapsulationKey>::try_from(&recipient_public[32..])
-            .map_err(|_| VaultError::InvalidConfig)?;
-    let recip_kem = ml_kem::kem::EncapsulationKey::<MlKem768Params>::from_bytes(&ek_encoded);
+    let ek_arr: [u8; ml_kem_1024::EK_LEN] = recipient_public[32..]
+        .try_into()
+        .map_err(|_| VaultError::InvalidConfig)?;
+    let recip_kem =
+        ml_kem_1024::EncapsKey::try_from_bytes(ek_arr).map_err(|_| VaultError::InvalidConfig)?;
 
     let eph = EphemeralSecret::random_from_rng(OsRng);
     let eph_pub = X25519PublicKey::from(&eph).to_bytes();
     let ss_x = eph.diffie_hellman(&recip_x);
 
-    let (ct, ss_k) = recip_kem
-        .encapsulate(&mut OsRng)
+    let (ss_k, ct) = recip_kem
+        .try_encaps_with_rng(&mut OsRng)
         .map_err(|_| VaultError::Integrity)?;
-    let ct_bytes = ct.as_slice().to_vec();
+    let ss_k_bytes = Zeroizing::new(ss_k.into_bytes());
+    let ct_bytes = ct.into_bytes().to_vec();
 
     let kek = derive_hybrid_kek(
-        ss_k.as_slice(),
+        ss_k_bytes.as_slice(),
         ss_x.as_bytes(),
         &ct_bytes,
         &eph_pub,

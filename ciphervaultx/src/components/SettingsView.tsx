@@ -255,7 +255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-3 py-1 font-mono text-[11px] font-semibold text-primary">
           <ShieldCheck className="h-3.5 w-3.5" />
-          v0.5.0 · Synced with CipherOne v1.6.0
+          v0.6.0 · Synced with CipherOne v1.8.0
         </span>
       </div>
 
